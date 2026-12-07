@@ -432,15 +432,17 @@ static int send_input(altr_hwdec_t *d, const uint8_t *p, size_t n, OMX_U32 flags
     OMX_BUFFERHEADERTYPE *b;
     int idx = -1, failed;
 
-    clock_gettime(d->wait_clock, &t);
-    t.tv_nsec += 200000000L;
-    if (t.tv_nsec >= 1000000000L) {
-        t.tv_sec++;
-        t.tv_nsec -= 1000000000L;
-    }
     pthread_mutex_lock(&d->lock);
-    while (!d->nin_free && !d->failed)
-        if (pthread_cond_timedwait(&d->cond, &d->lock, &t) == ETIMEDOUT) break;
+    if (!d->nin_free && !d->failed) {
+        clock_gettime(d->wait_clock, &t);
+        t.tv_nsec += 200000000L;
+        if (t.tv_nsec >= 1000000000L) {
+            t.tv_sec++;
+            t.tv_nsec -= 1000000000L;
+        }
+        while (!d->nin_free && !d->failed)
+            if (pthread_cond_timedwait(&d->cond, &d->lock, &t) == ETIMEDOUT) break;
+    }
     failed = d->failed;
     if (d->nin_free && !failed) idx = d->in_free[--d->nin_free];
     pthread_mutex_unlock(&d->lock);
@@ -453,6 +455,9 @@ static int send_input(altr_hwdec_t *d, const uint8_t *p, size_t n, OMX_U32 flags
             mark_failed(d);
             return -1;
         }
+        pthread_mutex_lock(&d->lock);
+        d->damaged++;
+        pthread_mutex_unlock(&d->lock);
         fprintf(stderr, "hw_decode: input buffers busy, AU dropped\n");
         return 0;
     }
@@ -463,6 +468,7 @@ static int send_input(altr_hwdec_t *d, const uint8_t *p, size_t n, OMX_U32 flags
         fprintf(stderr, "hw_decode: AU %zu bytes > input buffer %u, dropped\n", n, b->nAllocLen);
         pthread_mutex_lock(&d->lock);
         d->in_free[d->nin_free++] = idx;
+        d->damaged++;
         pthread_mutex_unlock(&d->lock);
         return 0;
     }

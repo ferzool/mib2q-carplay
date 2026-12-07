@@ -44,6 +44,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <poll.h>
 #include <pthread.h>
@@ -302,11 +303,19 @@ static size_t next_au_locked(uint64_t *cursor, unsigned char **buf, size_t *cap,
 }
 
 static int accept_client(int lfd) {
+    static const int snd_sizes[] = {524288, 262144};
     struct timeval tv = {2, 0};
+    int one = 1;
+    int i;
     int fd = accept(lfd, NULL, NULL);
     if (fd < 0) return -1;
     /* A stuck consumer must not hold the writer forever: give up the client instead. */
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    for (i = 0; i < (int)(sizeof(snd_sizes) / sizeof(snd_sizes[0])); i++) {
+        int sz = snd_sizes[i];
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz)) == 0) break;
+    }
     return fd;
 }
 

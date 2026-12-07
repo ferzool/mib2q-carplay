@@ -76,6 +76,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -344,8 +345,17 @@ static void request_keyframe(struct app *a, const char *why) {
 }
 
 static int tee_connect(const char *host, int port) {
+    static const int rcv_sizes[] = {524288, 262144};
+    int one = 1;
+    size_t i;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+    /* Set SO_RCVBUF before connect() so TCP window scaling advertises the larger window. */
+    for (i = 0; i < sizeof(rcv_sizes) / sizeof(rcv_sizes[0]); i++) {
+        int sz = rcv_sizes[i];
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz)) == 0) break;
+    }
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof(sa));
     sa.sin_family = AF_INET;
@@ -1052,7 +1062,23 @@ int main(void) {
 
     write_status("connecting", 0, 0, 0);
 
-    uint8_t buf[32768];
+    size_t buf_size = 131072;
+    uint8_t *buf = malloc(buf_size);
+    if (!buf) {
+        buf_size = 32768;
+        buf = malloc(buf_size);
+        if (!buf) {
+            write_status("oom", 0, 0, 0);
+            set_live(0);
+            for (k = 0; k < nsrc; k++) altr_decode_destroy(decs[k]);
+#ifdef PLATFORM_QNX
+            gl_shutdown(&a);
+#endif
+            return 1;
+        }
+    }
+    int retry_ms = 50;
+    uint64_t last_wait_status_ms = 0;
     while (!g_stop) {
         const struct source *s = NULL;
         int fd = -1;
@@ -1065,6 +1091,8 @@ int main(void) {
             fd = tee_connect(host, s->port);
         }
         if (fd < 0) {
+            uint64_t now = now_ms();
+            struct timespec ts = {retry_ms / 1000, (retry_ms % 1000) * 1000000L};
 #ifdef PLATFORM_QNX
             /* The session is gone (a decoder suspended for the main screen included):
              * keep its last picture until the cockpit is back on the stock map. */
@@ -1073,10 +1101,19 @@ int main(void) {
 #endif
             set_live(0);
             g_source_name = "none";
-            write_status("waiting_tee", a.last_w, a.last_h, a.frames);
-            sleep(1);
+            if (last_wait_status_ms == 0 || now < last_wait_status_ms || now - last_wait_status_ms >= 1000u) {
+                last_wait_status_ms = now;
+                write_status("waiting_tee", a.last_w, a.last_h, a.frames);
+            }
+            nanosleep(&ts, NULL);
+            if (retry_ms < 250) {
+                retry_ms *= 2;
+                if (retry_ms > 250) retry_ms = 250;
+            }
             continue;
         }
+        retry_ms = 50;
+        last_wait_status_ms = 0;
 #ifdef PLATFORM_QNX
         /* A connection is not a new stream yet: the frozen picture of the same source stays
          * until that source sends bytes (then its decoder resumes on this window) or the
@@ -1188,7 +1225,7 @@ int main(void) {
             int r = select(fd + 1, &rd, NULL, NULL, &tv);
             if (r > 0 && FD_ISSET(fd, &rd)) {
                 int sw_feed = 1;
-                ssize_t n = recv(fd, buf, sizeof(buf), 0);
+                ssize_t n = recv(fd, buf, buf_size, 0);
                 if (n <= 0) break;
 #ifdef PLATFORM_QNX
                 if (a.freeze_until_ms) {
@@ -1433,6 +1470,7 @@ int main(void) {
     }
 
 done:
+    free(buf);
 #ifdef PLATFORM_QNX
     hw_close(&a);
 #endif

@@ -122,14 +122,17 @@ static int worker_exited = 0;            /* guarded by worker_mutex */
 static uint32_t worker_generation = 1;
 static uint32_t pending_generation;
 
-/* CRC32 for deduplication */
+/* CRC32 for deduplication (table-driven zlib implementation, IEEE 802.3). */
 static uint32_t crc32_bytes(const uint8_t* data, size_t size) {
-    uint32_t crc = 0xFFFFFFFF;
-    for (size_t i = 0; i < size; i++) {
-        crc ^= data[i];
-        for (int j = 0; j < 8; j++) { crc = (crc >> 1) ^ (0xEDB88320 & -(crc & 1)); }
+    const size_t max_chunk = (size_t)(uInt)-1;
+    uLong crc = crc32(0L, Z_NULL, 0);
+    while (size > 0) {
+        uInt chunk = size > max_chunk ? (uInt)max_chunk : (uInt)size;
+        crc = crc32(crc, (const Bytef*)data, chunk);
+        data += chunk;
+        size -= chunk;
     }
-    return ~crc;
+    return (uint32_t)crc;
 }
 
 /* Check for PNG signature */

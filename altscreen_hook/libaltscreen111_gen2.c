@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/tcp.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -2237,9 +2238,22 @@ static void gen2_tee_backchannel_poll(void) {
     }
 }
 
+static void tune_video_socket(int fd, int set_snd, int set_rcv) {
+    static const int sizes[] = {524288, 262144};
+    int one = 1;
+    size_t i;
+    (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    for (i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+        int sz = sizes[i];
+        if (set_snd && setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, sizeof(sz)) == 0) set_snd = 0;
+        if (set_rcv && setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, sizeof(sz)) == 0) set_rcv = 0;
+    }
+}
+
 static void *gen2_output_worker(void *arg) {
     uint8_t *copy = NULL;
     size_t cap = 0;
+    uint64_t last_status_ms = 0;
     (void)arg;
 
     block_thread_sigpipe();
@@ -2367,7 +2381,17 @@ static void *gen2_output_worker(void *arg) {
             else
                 publish_video_heartbeat();
 
-            if (!primed_before || primed_after != primed_before || (delivered_after & 7u) == 0u) gen2_publish_status();
+            if (!primed_before || primed_after != primed_before) {
+                last_status_ms = monotonic_ms();
+                gen2_publish_status();
+            } else if ((delivered_after & 7u) == 0u) {
+                uint64_t now_ms = monotonic_ms();
+                if (u2_verbose() || last_status_ms == 0 || now_ms < last_status_ms ||
+                    now_ms - last_status_ms >= 1000u) {
+                    last_status_ms = now_ms;
+                    gen2_publish_status();
+                }
+            }
         }
     }
     return NULL;
@@ -2472,6 +2496,7 @@ static void *tee_accept_thread(void *arg) {
         {
             int flags = fcntl(c, F_GETFL, 0);
             if (flags >= 0) (void)fcntl(c, F_SETFL, flags | O_NONBLOCK);
+            tune_video_socket(c, 1, 0);
         }
         logf_u2("gen2 renderer connected nonblocking on 127.0.0.1:%d; waiting for config+complete IDR", g_tee_port);
         gen2_consumer_attach(c);
@@ -2807,6 +2832,7 @@ static void *alt_receiver_thread(void *arg) {
     }
     g_alt_client = c;
     pthread_mutex_unlock(&g_lock);
+    tune_video_socket(c, 0, 1);
     logf_u2("AltScreen stream 111 connected");
     publish_state("connected");
     /* Dongle path only: the dongle cannot carry updateViewArea through

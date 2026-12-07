@@ -188,10 +188,11 @@ static bool q_is_empty(void) {
     return g_ring_count == 0;
 }
 
-static hook_result_t q_enqueue_nolock(const frame_t* f) {
+static hook_result_t q_enqueue_nolock(frame_t* f) {
     if (q_is_full()) return HOOK_ERR_BUSY;
-    hook_result_t r = frame_dup(&g_ring[g_ring_tail], f);
-    if (r != HOOK_OK) return r;
+    g_ring[g_ring_tail] = *f;                /* moves payload ownership */
+    f->payload = NULL;
+    f->len = 0;
     g_ring_tail = (g_ring_tail + 1) % SEND_QUEUE_CAPACITY;
     g_ring_count++;
     return HOOK_OK;
