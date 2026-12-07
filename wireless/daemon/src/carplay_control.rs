@@ -86,6 +86,11 @@ pub enum ProbeOutcome {
 #[cfg(any(test, target_os = "nto"))]
 pub const PROBE_DEADLINE_MS: u64 = 25_000;
 
+/// Reuse a freshly probed controller address when `Connect` follows within this
+/// window, skipping a redundant DNS-SD browse (falls back immediately if stale).
+#[cfg(any(test, target_os = "nto"))]
+pub const PROBE_CACHE_TTL_MS: u64 = 10_000;
+
 /// Network side of one connector attempt; a seam for deterministic tests.
 #[cfg(any(test, target_os = "nto"))]
 pub trait ConnectorOps: Send + Sync + 'static {
@@ -115,7 +120,7 @@ pub trait ConnectorOps: Send + Sync + 'static {
     ) -> io::Result<u16>;
     /// Pause between Connect-mode attempts; false once cancelled.
     fn pause(&self, permission: &std::sync::atomic::AtomicBool) -> bool {
-        for _ in 0..20 {
+        for _ in 0..10 {
             if !permission.load(std::sync::atomic::Ordering::Acquire) {
                 return false;
             }
@@ -183,13 +188,14 @@ struct TaskSpec {
     peers: Vec<String>,
     generation: u32,
     mode: TaskMode,
+    cached_controller: Option<(String, Controller)>,
 }
 #[cfg(any(test, target_os = "nto"))]
 struct Task {
     spec: TaskSpec,
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
     success: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    matched_peer: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    matched_peer: std::sync::Arc<std::sync::Mutex<Option<(String, Controller)>>>,
     handle: std::thread::JoinHandle<()>,
     deadline_ms: u64,
     reported: bool,
@@ -202,6 +208,7 @@ pub struct ConnectorSlot<O: ConnectorOps> {
     /// it was given when `tick` first saw it blocked.
     pending: Option<(TaskSpec, Option<u64>)>,
     last_matched_peer: Option<String>,
+    cached_controller: Option<(String, Controller, u64)>,
 }
 #[cfg(target_os = "nto")]
 impl Default for ConnectorSlot<QnxOps> {
@@ -217,7 +224,7 @@ fn run_task<O: ConnectorOps>(
     ops: &O,
     spec: &TaskSpec,
     permission: &std::sync::atomic::AtomicBool,
-    matched_peer: &std::sync::Mutex<Option<String>>,
+    matched_peer: &std::sync::Mutex<Option<(String, Controller)>>,
 ) -> bool {
     use std::sync::atomic::Ordering;
     let device_id = match crate::wifi_ie::parse_mac(&spec.config.device_id) {
@@ -228,12 +235,22 @@ fn run_task<O: ConnectorOps>(
         }
     };
     let probe = spec.mode == TaskMode::Probe;
+    let mut cached = if probe {
+        None
+    } else {
+        spec.cached_controller.clone()
+    };
     while permission.load(Ordering::Acquire) {
-        let discovered = if spec.peers.len() == 1 {
-            ops.discover(&spec.peers[0], Duration::from_secs(15), permission)
-                .map(|c| (spec.peers[0].clone(), c))
+        let (from_cache, discovered) = if let Some(entry) = cached.take() {
+            (true, Ok(entry))
         } else {
-            ops.discover_any(&spec.peers, Duration::from_secs(15), permission)
+            let result = if spec.peers.len() == 1 {
+                ops.discover(&spec.peers[0], Duration::from_secs(15), permission)
+                    .map(|c| (spec.peers[0].clone(), c))
+            } else {
+                ops.discover_any(&spec.peers, Duration::from_secs(15), permission)
+            };
+            (false, result)
         };
         match discovered {
             Ok((peer_key, controller)) if permission.load(Ordering::Acquire) => {
@@ -250,7 +267,7 @@ fn run_task<O: ConnectorOps>(
                 match result {
                     Ok(status) if permission.load(Ordering::Acquire) => {
                         if let Ok(mut slot) = matched_peer.lock() {
-                            *slot = Some(peer_key.clone());
+                            *slot = Some((peer_key.clone(), controller));
                         }
                         if probe {
                             eprintln!("[carplay-control] peer {peer_key} reachability accepted");
@@ -265,6 +282,9 @@ fn run_task<O: ConnectorOps>(
                         eprintln!("[carplay-control] attempt: {error}");
                         if probe {
                             return false;
+                        }
+                        if from_cache {
+                            continue;
                         }
                     }
                     _ => return false,
@@ -293,6 +313,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             task: None,
             pending: None,
             last_matched_peer: None,
+            cached_controller: None,
         }
     }
     fn request(
@@ -317,6 +338,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 peers,
                 generation,
                 mode,
+                cached_controller: None,
             },
             None,
         ));
@@ -382,10 +404,23 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 && task.active.load(Ordering::Acquire)
             {
                 outcome = Some(if joined && task.success.load(Ordering::Acquire) {
-                    self.last_matched_peer = task.matched_peer.lock().ok().and_then(|mut m| m.take());
+                    if let Some((peer_key, controller)) =
+                        task.matched_peer.lock().ok().and_then(|mut m| m.take())
+                    {
+                        self.last_matched_peer = Some(peer_key.clone());
+                        self.cached_controller = Some((
+                            peer_key,
+                            controller,
+                            now_ms.saturating_add(PROBE_CACHE_TTL_MS),
+                        ));
+                    } else {
+                        self.last_matched_peer = None;
+                        self.cached_controller = None;
+                    }
                     ProbeOutcome::Reachable(task.spec.generation)
                 } else {
                     self.last_matched_peer = None;
+                    self.cached_controller = None;
                     ProbeOutcome::Failed(task.spec.generation)
                 });
             }
@@ -400,6 +435,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 task.active.store(false, Ordering::Release);
                 task.reported = true;
                 self.last_matched_peer = None;
+                self.cached_controller = None;
                 eprintln!(
                     "[carplay-control] probe generation {} overran {PROBE_DEADLINE_MS} ms",
                     task.spec.generation
@@ -422,7 +458,16 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             }
             return outcome;
         }
-        if let Some((spec, _)) = self.pending.take() {
+        if let Some((mut spec, _)) = self.pending.take() {
+            if spec.mode == TaskMode::Connect {
+                if let Some((peer_key, controller, expires_at)) = self.cached_controller.take() {
+                    if now_ms < expires_at && spec.peers.iter().any(|p| p == &peer_key) {
+                        spec.cached_controller = Some((peer_key, controller));
+                    }
+                }
+            } else {
+                self.cached_controller = None;
+            }
             let active = Arc::new(AtomicBool::new(true));
             let permission = active.clone();
             let success = Arc::new(AtomicBool::new(false));
@@ -833,5 +878,96 @@ mod tests {
         );
         assert_eq!(slot.tick(90_000), None);
         ops.0.release.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[test]
+    fn connect_reuses_fresh_probe_controller_and_falls_back_when_stale_or_expired() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        };
+        #[derive(Clone, Default)]
+        struct CacheOps {
+            discoveries: Arc<AtomicUsize>,
+            connects: Arc<AtomicUsize>,
+            fail_first_connect: Arc<AtomicBool>,
+            pauses: Arc<AtomicUsize>,
+        }
+        impl ConnectorOps for CacheOps {
+            fn discover(&self, _: &str, _: Duration, _: &AtomicBool) -> Result<Controller, String> {
+                let n = self.discoveries.fetch_add(1, Ordering::AcqRel) + 1;
+                Ok(Controller {
+                    address: format!("127.0.0.1:{}", 7000 + n).parse().unwrap(),
+                    host_name: "phone.local.".into(),
+                })
+            }
+            fn reach(&self, _: &Controller) -> io::Result<()> {
+                Ok(())
+            }
+            fn connect(&self, _: &Controller, _: u64, _: &str, _: &AtomicBool) -> io::Result<u16> {
+                self.connects.fetch_add(1, Ordering::AcqRel);
+                if self.fail_first_connect.swap(false, Ordering::AcqRel) {
+                    Err(io::Error::from(io::ErrorKind::ConnectionRefused))
+                } else {
+                    Ok(200)
+                }
+            }
+            fn pause(&self, permission: &AtomicBool) -> bool {
+                self.pauses.fetch_add(1, Ordering::AcqRel);
+                permission.load(Ordering::Acquire)
+            }
+        }
+        let wait_idle = |slot: &mut ConnectorSlot<CacheOps>, now_ms: u64| {
+            let limit = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                slot.tick(now_ms);
+                if !slot.is_active() {
+                    return;
+                }
+                assert!(std::time::Instant::now() < limit, "connect never finished");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let wait_probe = |slot: &mut ConnectorSlot<CacheOps>, now_ms: u64| {
+            let limit = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some(outcome) = slot.tick(now_ms) {
+                    return outcome;
+                }
+                assert!(std::time::Instant::now() < limit, "probe never finished");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        let peer = "bt:06:05:04:03:02:01".to_string();
+        let ops = CacheOps::default();
+        let mut slot = ConnectorSlot::new(ops.clone());
+
+        // 1. Fresh probe -> connect skips redundant DNS-SD discovery.
+        slot.probe(testing::config(), peer.clone(), 1);
+        assert_eq!(wait_probe(&mut slot, 1_000), ProbeOutcome::Reachable(1));
+        assert_eq!(slot.take_matched_peer().as_deref(), Some(peer.as_str()));
+        slot.start(testing::config(), peer.clone(), 2);
+        wait_idle(&mut slot, 1_500);
+        assert_eq!(ops.discoveries.load(Ordering::Acquire), 1);
+        assert_eq!(ops.connects.load(Ordering::Acquire), 1);
+
+        // 2. Stale cached address falls back immediately to live discovery without pausing.
+        slot.probe(testing::config(), peer.clone(), 3);
+        assert_eq!(wait_probe(&mut slot, 2_000), ProbeOutcome::Reachable(3));
+        ops.fail_first_connect.store(true, Ordering::Release);
+        slot.start(testing::config(), peer.clone(), 4);
+        wait_idle(&mut slot, 2_100);
+        assert_eq!(ops.discoveries.load(Ordering::Acquire), 3);
+        assert_eq!(ops.connects.load(Ordering::Acquire), 3);
+        assert_eq!(ops.pauses.load(Ordering::Acquire), 0);
+
+        // 3. Expired cache triggers a fresh DNS-SD discovery.
+        slot.probe(testing::config(), peer.clone(), 5);
+        assert_eq!(wait_probe(&mut slot, 10_000), ProbeOutcome::Reachable(5));
+        slot.start(testing::config(), peer, 6);
+        wait_idle(&mut slot, 10_000 + PROBE_CACHE_TTL_MS);
+        assert_eq!(ops.discoveries.load(Ordering::Acquire), 5);
+        assert_eq!(ops.connects.load(Ordering::Acquire), 4);
     }
 }
