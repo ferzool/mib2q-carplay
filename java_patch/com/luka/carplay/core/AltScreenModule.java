@@ -39,6 +39,8 @@ public final class AltScreenModule implements Module {
     private static final String LIVE_FILE =
             System.getProperty("carplay.altscreen.liveFile", "/tmp/altscreen_render.live");
     private static final long POLL_MS = 250L;
+    /* Faster rising-edge poll only while no video is live/published; once live, POLL_MS keeps STALE_POLLS exact. */
+    private static final long RISING_POLL_MS = 100L;
     /* Renderer rewrites the file at least every 200 ms while a frame is on screen.
      * Older than this means the writer is gone even if the file was never unlinked. */
     private static final long HEARTBEAT_MS = 1000L;
@@ -149,7 +151,7 @@ public final class AltScreenModule implements Module {
             }
 
             try {
-                Thread.sleep(POLL_MS);
+                Thread.sleep((live || published) ? POLL_MS : RISING_POLL_MS);
             } catch (InterruptedException e) {
                 return;
             }

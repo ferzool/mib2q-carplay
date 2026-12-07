@@ -1675,13 +1675,20 @@ public class BAPBridge {
         appConnectorNavi.updateTimeToDestination(1, timeFormat, timeVal);
     }
 
+    private static final java.util.GregorianCalendar ARRIVAL_CAL = new java.util.GregorianCalendar();
+
     private static String formatArrivalForText(long utcSeconds) {
         if (utcSeconds < 0L) return "";
         long localMs = HuTime.convertUtcToLocalMs(utcSeconds * 1000L);
-        java.util.GregorianCalendar cal = new java.util.GregorianCalendar();
-        cal.setTimeInMillis(localMs);
-        int hour = cal.get(java.util.Calendar.HOUR_OF_DAY);
-        int minute = cal.get(java.util.Calendar.MINUTE);
+        int hour;
+        int minute;
+        synchronized (ARRIVAL_CAL) {
+            java.util.TimeZone tz = java.util.TimeZone.getDefault();
+            if (!tz.equals(ARRIVAL_CAL.getTimeZone())) ARRIVAL_CAL.setTimeZone(tz);
+            ARRIVAL_CAL.setTimeInMillis(localMs);
+            hour = ARRIVAL_CAL.get(java.util.Calendar.HOUR_OF_DAY);
+            minute = ARRIVAL_CAL.get(java.util.Calendar.MINUTE);
+        }
         StringBuffer out = new StringBuffer(ROUTE_TIME_PREFIX);
         if (getHuNavigationTimeFormat() == 1) {
             boolean pm = hour >= 12;

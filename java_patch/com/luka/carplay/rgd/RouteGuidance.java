@@ -24,6 +24,57 @@ public class RouteGuidance implements CarplayBus.Listener {
     private static final String TAG = "RouteGuidance";
     private static volatile RouteGuidance activeInstance;
     private static final int MAX_MANEUVERS = 32;
+    /* Precomputed slot keys avoid ~1,400 StringBuffer allocations per EVT_RGD_UPDATE on J9. */
+    private static final String[] LG_INDEX_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] LG_LANE_COUNT_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] LG_LANE_COMPLETE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] LG_LANE_POSITIONS_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] LG_LANE_DIRECTIONS_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] LG_LANE_STATUS_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] LG_LANE_ANGLES_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_FULL_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_VER_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_TYPE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_TURN_ANGLE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_EXIT_ANGLE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_Z_LEVEL_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_ZLEVEL_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_JUNCTION_TYPE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_DRIVING_SIDE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_DISTANCE_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_NAME_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_AFTER_ROAD_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_EXIT_INFO_KEYS = new String[MAX_MANEUVERS];
+    private static final String[] M_JUNCTION_ANGLES_KEYS = new String[MAX_MANEUVERS];
+
+    static {
+        for (int i = 0; i < MAX_MANEUVERS; i++) {
+            String lg = "lg" + i + "_";
+            LG_INDEX_KEYS[i] = lg + "index";
+            LG_LANE_COUNT_KEYS[i] = lg + "lane_count";
+            LG_LANE_COMPLETE_KEYS[i] = lg + "lane_complete";
+            LG_LANE_POSITIONS_KEYS[i] = lg + "lane_positions";
+            LG_LANE_DIRECTIONS_KEYS[i] = lg + "lane_directions";
+            LG_LANE_STATUS_KEYS[i] = lg + "lane_status";
+            LG_LANE_ANGLES_KEYS[i] = lg + "lane_angles";
+            String m = "m" + i + "_";
+            M_FULL_KEYS[i] = m + "full";
+            M_VER_KEYS[i] = m + "ver";
+            M_TYPE_KEYS[i] = m + "type";
+            M_TURN_ANGLE_KEYS[i] = m + "turn_angle";
+            M_EXIT_ANGLE_KEYS[i] = m + "exit_angle";
+            M_Z_LEVEL_KEYS[i] = m + "z_level";
+            M_ZLEVEL_KEYS[i] = m + "zlevel";
+            M_JUNCTION_TYPE_KEYS[i] = m + "junction_type";
+            M_DRIVING_SIDE_KEYS[i] = m + "driving_side";
+            M_DISTANCE_KEYS[i] = m + "distance";
+            M_NAME_KEYS[i] = m + "name";
+            M_AFTER_ROAD_KEYS[i] = m + "after_road";
+            M_EXIT_INFO_KEYS[i] = m + "exit_info";
+            M_JUNCTION_ANGLES_KEYS[i] = m + "junction_angles";
+        }
+    }
+
     /*
      * RouteGuidanceState values verified from MHI3 dio_manager:
      * 0=NO_ROUTE_SET, 1=ROUTE_SET, 2=ARRIVED, 3=LOADING, 4=LOCATING, 5=REROUTING, 6=PROCEED_TO_ROUTE
@@ -1192,10 +1243,9 @@ public class RouteGuidance implements CarplayBus.Listener {
 
         /* Parse lane-guidance cache lg0_, lg1_, ... */
         for (int i = 0; i < MAX_MANEUVERS; i++) {
-            String p = "lg" + i + "_";
-
-            if (d.has(p + "index")) {
-                int v = d.num(p + "index", -1);
+            String raw = d.str(LG_INDEX_KEYS[i], null);
+            if (raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.lgIndex[i]) {
                     state.lgIndex[i] = v;
                     state.lgLaneCount[i] = -1;
@@ -1207,43 +1257,49 @@ public class RouteGuidance implements CarplayBus.Listener {
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
                 }
             }
-            if (d.has(p + "lane_count")) {
-                int v = d.num(p + "lane_count", -1);
+            raw = d.str(LG_LANE_COUNT_KEYS[i], null);
+            if (raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.lgLaneCount[i]) {
                     state.lgLaneCount[i] = v;
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
                 }
             }
-            if (d.has(p + "lane_complete")) {
-                int v = d.num(p + "lane_complete", -1);
+            raw = d.str(LG_LANE_COMPLETE_KEYS[i], null);
+            if (raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.lgLaneComplete[i]) {
                     state.lgLaneComplete[i] = v;
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
                 }
             }
-            if (d.has(p + "lane_positions")) {
-                int[] v = d.intList(p + "lane_positions");
+            raw = d.str(LG_LANE_POSITIONS_KEYS[i], null);
+            if (raw != null) {
+                int[] v = CarplayBus.Data.parseIntList(raw);
                 if (!intArrayEq(state.lgLanePositions[i], v)) {
                     state.lgLanePositions[i] = v;
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
                 }
             }
-            if (d.has(p + "lane_directions")) {
-                int[] v = d.intList(p + "lane_directions");
+            raw = d.str(LG_LANE_DIRECTIONS_KEYS[i], null);
+            if (raw != null) {
+                int[] v = CarplayBus.Data.parseIntList(raw);
                 if (!intArrayEq(state.lgLaneDirections[i], v)) {
                     state.lgLaneDirections[i] = v;
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
                 }
             }
-            if (d.has(p + "lane_status")) {
-                int[] v = d.intList(p + "lane_status");
+            raw = d.str(LG_LANE_STATUS_KEYS[i], null);
+            if (raw != null) {
+                int[] v = CarplayBus.Data.parseIntList(raw);
                 if (!intArrayEq(state.lgLaneStatus[i], v)) {
                     state.lgLaneStatus[i] = v;
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
                 }
             }
-            if (d.has(p + "lane_angles")) {
-                int[][] v = parseLaneAnglesMatrix(d.str(p + "lane_angles", null));
+            raw = d.str(LG_LANE_ANGLES_KEYS[i], null);
+            if (raw != null) {
+                int[][] v = parseLaneAnglesMatrix(raw);
                 if (!intMatrixEq(state.lgLaneAngles[i], v)) {
                     state.lgLaneAngles[i] = v;
                     state.markDirty(State.DIRTY_LANE_GUIDANCE);
@@ -1253,8 +1309,6 @@ public class RouteGuidance implements CarplayBus.Listener {
 
         /* Parse maneuvers m0_, m1_, ... */
         for (int i = 0; i < MAX_MANEUVERS; i++) {
-            String p = "m" + i + "_";
-
             /* MHI3 gating: discard ALL per-index maneuver data for this slot when we have no route
              * update yet, or the maneuver list is explicitly empty (canProcessManeuverIndex is
              * index-independent — it's a global "accept maneuver data right now?" check).
@@ -1270,9 +1324,10 @@ public class RouteGuidance implements CarplayBus.Listener {
             // remain partial unless explicitly marked full. Clear absent fields
             // through the normal comparisons, without changing slot identity or
             // dirtying an identical replay.
-            boolean full = d.num(p + "full", 0) == 1;
-            if (d.has(p + "ver")) {
-                int v = d.num(p + "ver", -1);
+            boolean full = CarplayBus.Data.parseInt(d.str(M_FULL_KEYS[i], null), 0) == 1;
+            String raw = d.str(M_VER_KEYS[i], null);
+            if (raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v >= 0 && v != state.mVer[i]) {
                     state.clearManeuverSlot(i);
                     state.mVer[i] = v;
@@ -1281,17 +1336,19 @@ public class RouteGuidance implements CarplayBus.Listener {
                 }
             }
 
-            if (full || d.has(p + "type")) {
-                int v = d.num(p + "type", -1);
+            raw = d.str(M_TYPE_KEYS[i], null);
+            if (full || raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.mType[i]) {
                     state.mType[i] = v;
                     state.markManeuverDirty(i, State.MAN_DIR_ICON);
                 }
             }
-            boolean anglePresent = d.has(p + "turn_angle") || d.has(p + "exit_angle");
+            String exitRaw = d.str(M_EXIT_ANGLE_KEYS[i], null);
+            String angleRaw = exitRaw != null ? exitRaw : d.str(M_TURN_ANGLE_KEYS[i], null);
+            boolean anglePresent = angleRaw != null;
             if (full || anglePresent) {
-                String key = p + (d.has(p + "exit_angle") ? "exit_angle" : "turn_angle");
-                int angle = anglePresent ? d.num(key, 1000) : -1;
+                int angle = anglePresent ? CarplayBus.Data.parseInt(angleRaw, 1000) : -1;
                 int exitAngle = anglePresent ? angle : 1000;
                 if (angle != state.mTurnAngle[i]
                         || exitAngle != state.mExitAngle[i]
@@ -1302,30 +1359,34 @@ public class RouteGuidance implements CarplayBus.Listener {
                     state.markManeuverDirty(i, State.MAN_DIR_ICON);
                 }
             }
-            if (full || d.has(p + "z_level") || d.has(p + "zlevel")) {
-                String key = p + (d.has(p + "zlevel") ? "zlevel" : "z_level");
-                int v = d.num(key, -1);
+            raw = d.str(M_ZLEVEL_KEYS[i], null);
+            if (raw == null) raw = d.str(M_Z_LEVEL_KEYS[i], null);
+            if (full || raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.mZLevel[i]) {
                     state.mZLevel[i] = v;
                     state.markManeuverDirty(i, State.MAN_DIR_ICON);
                 }
             }
-            if (full || d.has(p + "junction_type")) {
-                int v = d.num(p + "junction_type", -1);
+            raw = d.str(M_JUNCTION_TYPE_KEYS[i], null);
+            if (full || raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.mJunctionType[i]) {
                     state.mJunctionType[i] = v;
                     state.markManeuverDirty(i, State.MAN_DIR_ICON);
                 }
             }
-            if (full || d.has(p + "driving_side")) {
-                int v = d.num(p + "driving_side", -1);
+            raw = d.str(M_DRIVING_SIDE_KEYS[i], null);
+            if (full || raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.mDrivingSide[i]) {
                     state.mDrivingSide[i] = v;
                     state.markManeuverDirty(i, State.MAN_DIR_ICON);
                 }
             }
-            if (full || d.has(p + "distance")) {
-                int v = d.num(p + "distance", -1);
+            raw = d.str(M_DISTANCE_KEYS[i], null);
+            if (full || raw != null) {
+                int v = CarplayBus.Data.parseInt(raw, -1);
                 if (v != state.mDistance[i]) {
                     state.mDistance[i] = v;
                     /*
@@ -1335,29 +1396,30 @@ public class RouteGuidance implements CarplayBus.Listener {
                     state.markDirty(State.DIRTY_DIST_MAN);
                 }
             }
-            if (full || d.has(p + "name")) {
-                String v = d.str(p + "name");
-                if (!strEq(state.mName[i], v)) {
-                    state.mName[i] = v;
+            raw = d.str(M_NAME_KEYS[i], null);
+            if (full || raw != null) {
+                if (!strEq(state.mName[i], raw)) {
+                    state.mName[i] = raw;
                     state.markManeuverDirty(i, State.MAN_DIR_TEXT);
                 }
             }
-            if (full || d.has(p + "after_road")) {
-                String v = d.str(p + "after_road");
-                if (!strEq(state.mAfterRoad[i], v)) {
-                    state.mAfterRoad[i] = v;
+            raw = d.str(M_AFTER_ROAD_KEYS[i], null);
+            if (full || raw != null) {
+                if (!strEq(state.mAfterRoad[i], raw)) {
+                    state.mAfterRoad[i] = raw;
                     state.markManeuverDirty(i, State.MAN_DIR_TEXT);
                 }
             }
-            if (full || d.has(p + "exit_info")) {
-                String v = d.str(p + "exit_info");
-                if (!strEq(state.mExitInfo[i], v)) {
-                    state.mExitInfo[i] = v;
+            raw = d.str(M_EXIT_INFO_KEYS[i], null);
+            if (full || raw != null) {
+                if (!strEq(state.mExitInfo[i], raw)) {
+                    state.mExitInfo[i] = raw;
                     state.markManeuverDirty(i, State.MAN_DIR_TEXT);
                 }
             }
-            if (full || d.has(p + "junction_angles")) {
-                int[] newAngles = d.intList(p + "junction_angles");
+            raw = d.str(M_JUNCTION_ANGLES_KEYS[i], null);
+            if (full || raw != null) {
+                int[] newAngles = CarplayBus.Data.parseIntList(raw);
                 if (!intArrayEq(state.mJunctionAngles[i], newAngles)) {
                     state.mJunctionAngles[i] = newAngles;
                     /* Side streets influence the maneuver rendering. */

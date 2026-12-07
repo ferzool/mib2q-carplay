@@ -348,36 +348,79 @@ public final class CarplayBus {
     /* ---- text payload parser (hook -> Java "key:type:val\n" frames) ---- */
     public static class Data {
         private static final int MAX = 1024;
+        private static final int HASH_THRESHOLD = 16;
+        private static final int BUCKET_MASK = 2047; /* 2048 slots => load factor <= 0.5 */
         private String[] keys = new String[MAX];
         private String[] vals = new String[MAX];
+        private int[] buckets; /* 1-based slot index (0 = empty); lazy for large frames */
         private int count = 0;
         private boolean overflow;
 
+        private void indexInsert(int slot) {
+            String key = keys[slot];
+            if (key == null) return;
+            int b = key.hashCode() & BUCKET_MASK;
+            while (true) {
+                int entry = buckets[b];
+                if (entry == 0) {
+                    buckets[b] = slot + 1;
+                    return;
+                }
+                /* First occurrence wins, matching linear-scan lookup order. */
+                if (key.equals(keys[entry - 1])) return;
+                b = (b + 1) & BUCKET_MASK;
+            }
+        }
+
+        private int findIndex(String key) {
+            if (key == null) return -1;
+            if (buckets != null) {
+                int b = key.hashCode() & BUCKET_MASK;
+                while (true) {
+                    int entry = buckets[b];
+                    if (entry == 0) return -1;
+                    if (key.equals(keys[entry - 1])) return entry - 1;
+                    b = (b + 1) & BUCKET_MASK;
+                }
+            }
+            for (int i = 0; i < count; i++) if (key.equals(keys[i])) return i;
+            return -1;
+        }
+
         void put(String key, String value) {
             if (count < MAX) {
-                keys[count] = key;
-                vals[count] = value;
-                count++;
+                int slot = count++;
+                keys[slot] = key;
+                vals[slot] = value;
+                if (buckets != null) {
+                    indexInsert(slot);
+                } else if (count > HASH_THRESHOLD) {
+                    buckets = new int[BUCKET_MASK + 1];
+                    for (int i = 0; i < count; i++) indexInsert(i);
+                }
             } else overflow = true;
         }
 
         public String str(String key, String def) {
-            for (int i = 0; i < count; i++) if (key.equals(keys[i])) return vals[i];
-            return def;
+            int i = findIndex(key);
+            return i >= 0 ? vals[i] : def;
         }
 
         public String str(String key) {
             return str(key, null);
         }
 
-        public int num(String key, int def) {
-            String v = str(key, null);
+        public static int parseInt(String v, int def) {
             if (v == null) return def;
             try {
                 return Integer.parseInt(v.trim());
             } catch (Exception e) {
                 return def;
             }
+        }
+
+        public int num(String key, int def) {
+            return parseInt(str(key, null), def);
         }
 
         public long num64(String key, long def) {
@@ -399,8 +442,7 @@ public final class CarplayBus {
             return def;
         }
 
-        public int[] intList(String key) {
-            String v = str(key, null);
+        public static int[] parseIntList(String v) {
             if (v == null || v.length() == 0) return null;
             int commas = 0;
             for (int i = 0; i < v.length(); i++) if (v.charAt(i) == ',') commas++;
@@ -421,9 +463,12 @@ public final class CarplayBus {
             return out;
         }
 
+        public int[] intList(String key) {
+            return parseIntList(str(key, null));
+        }
+
         public boolean has(String key) {
-            for (int i = 0; i < count; i++) if (key.equals(keys[i])) return true;
-            return false;
+            return findIndex(key) >= 0;
         }
 
         public int size() {
@@ -444,19 +489,21 @@ public final class CarplayBus {
         } catch (Exception e) {
             content = new String(buf, 0, len);
         }
+        int total = content.length();
         int pos = 0;
-        while (pos < content.length()) {
+        while (pos < total) {
             int eol = content.indexOf('\n', pos);
-            if (eol < 0) eol = content.length();
-            String line = content.substring(pos, eol);
+            if (eol < 0) eol = total;
+            if (eol > pos && content.charAt(pos) != '@') {
+                int c1 = content.indexOf(':', pos);
+                if (c1 >= 0 && c1 < eol) {
+                    int c2 = content.indexOf(':', c1 + 1);
+                    String key = content.substring(pos, c1);
+                    String val = (c2 >= 0 && c2 < eol) ? content.substring(c2 + 1, eol) : "";
+                    d.put(key, val);
+                }
+            }
             pos = eol + 1;
-            if (line.length() == 0 || line.charAt(0) == '@') continue;
-            int c1 = line.indexOf(':');
-            if (c1 < 0) continue;
-            int c2 = line.indexOf(':', c1 + 1);
-            String key = line.substring(0, c1);
-            String val = (c2 >= 0 && c2 + 1 <= line.length()) ? line.substring(c2 + 1) : "";
-            d.put(key, val);
         }
         if (d.overflowed()) Log.w(TAG, "text frame truncated at " + Data.MAX + " keys");
         return d;
