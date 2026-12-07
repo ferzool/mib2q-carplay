@@ -24,7 +24,7 @@ BUTTONS="
 install|install|Install / update CarPlay (release on SD)
 logs|logs|Save logs to SD (+ verbose on)
 verbose|verbose|Verbose logging ON / OFF (toggle, survives reboot, default OFF)
-status|status|Cluster video status (decoder, stream, options)
+status|status|Cluster video & wireless status (decoder, stream, wireless, options)
 altscreen_on|altscreen_on|Cluster video (AltScreen) ON
 altscreen_off|altscreen_off|Cluster video (AltScreen) OFF
 rgd_enable|rgd_enable|Route guidance ON
@@ -38,6 +38,9 @@ cluster_eta|cluster_eta|Cluster map ETA ON / OFF (toggle, CarPlay, default OFF)
 cluster_speed|cluster_speed|Cluster map speed limit ON / OFF (toggle, CarPlay, default OFF)
 cluster_compass|cluster_compass|Cluster map compass ON / OFF (toggle, CarPlay, default OFF)
 cluster_wide_all|cluster_wide_all|Cluster map all features on wide view ON / OFF (toggle, CarPlay, default OFF)
+zoom_invert|zoom_invert|Cluster map roller zoom invert ON / OFF (toggle, CarPlay, default OFF)
+wireless_fps|wireless_fps|Wireless CarPlay cluster FPS cap (cycle 24 / 30 / 15, default 24)
+vehicle_engine|vehicle_engine|Vehicle engine type (cycle gasoline / diesel / electric / cng)
 reacquire|reacquire|Re-request cluster map (test app switching)
 pause_hidden|pause_hidden|Pause cluster map while hidden ON / OFF (toggle, CarPlay + Android Auto, opt-in, test)
 hwdec|hwdec|HW decoder ON / OFF (toggle, default ON)
@@ -47,6 +50,7 @@ aa_cluster_on|aa_cluster_on|Android Auto cluster map ON
 aa_cluster_off|aa_cluster_off|Android Auto cluster map OFF
 aa_daynight|aa_daynight|Android Auto cluster day/night ON / OFF (toggle, opt-in, test)
 aa_refocus|aa_refocus|Android Auto cluster key frame on demand ON / OFF (toggle, default ON)
+aa_dpi|aa_dpi|Android Auto cluster DPI (cycle 125 / 160 / 200 / 100, default 125)
 touchpad_dpad_on|touchpad_dpad_on|Touchpad as D-pad ON (CarPlay, default)
 touchpad_dpad_off|touchpad_dpad_off|Touchpad as D-pad OFF (stock touchpad)
 siri_short|siri_short|Siri on short voice-key press ON / OFF (toggle, CarPlay, default OFF)

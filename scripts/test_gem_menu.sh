@@ -39,24 +39,70 @@ for sh in $shells; do
     mkdir -p "$T/sd"; echo h > "$T/src/carplay_hook.log"
     CP_GEM_DIR=$G CP_CARDS="$T/nocard $T/sd" CP_LOG_SRC=$T/src "$sh" "$R" logs > "$T/out" 2>&1; rc=$?
     [ $rc -eq 0 ] && [ -f "$T/sd/carplay_logs/001/tmp/carplay_hook.log" ] || { cat "$T/out"; fail "$sh" "logs not saved to card rc=$rc"; }
-    # status page: read-only, from fake /tmp and /mnt/app/root files
-    mkdir -p "$T/st/tmp" "$T/st/root"
+    # status page: read-only, from fake /tmp, /mnt/app/root, and /mnt/persist/carplay files
+    mkdir -p "$T/st/tmp" "$T/st/root" "$T/st/persist/pairing/peer1" "$T/st/persist/pairing/peer2"
     printf 'state=decoding\nsource=carplay\ndecoder=hardware\nhw_off=none\nframes=42\n' > "$T/st/tmp/altscreen_render.status"
+    printf '1\n' > "$T/st/tmp/carplay_wireless_ready"
+    printf 'AA:BB:CC:DD:EE:FF\n' > "$T/st/tmp/carplay_rfcomm_active"
+    printf '11:22:33:44:55:66\n' > "$T/st/tmp/carplay_bt_fallback"
     : > "$T/st/root/cluster_video.pause_hidden"
     : > "$T/st/root/aa_cluster.turncard_off"
     : > "$T/st/root/aa_cluster.keyframe_refocus_off"
+    : > "$T/st/root/mibr-carplay111-zoom.inverted"
+    echo 30 > "$T/st/root/mibr-carplay111-wireless-fps"
+    echo electric > "$T/st/root/carplay_vehicle_engine"
+    echo 160 > "$T/st/root/aa_cluster.dpi"
     echo audi > "$T/st/root/cluster_map_source"
-    CP_GEM_DIR=$G CP_TMP=$T/st/tmp CP_ROOT=$T/st/root "$sh" "$R" status > "$T/out" 2>&1; rc=$?
+    CP_GEM_DIR=$G CP_TMP=$T/st/tmp CP_ROOT=$T/st/root CP_PERSIST=$T/st/persist "$sh" "$R" status > "$T/out" 2>&1; rc=$?
     [ $rc -eq 0 ] && grep -q '^decoder=hardware' "$T/out" && grep -q 'no CarPlay cluster session' "$T/out" \
+        && grep -q '^daemon: ready$' "$T/out" \
+        && grep -q '^rfcomm active: AA:BB:CC:DD:EE:FF$' "$T/out" \
+        && grep -q '^bt fallback: 11:22:33:44:55:66$' "$T/out" \
+        && grep -q '^paired peers: 2$' "$T/out" \
+        && grep -q '^wireless CarPlay FPS cap: 30$' "$T/out" \
+        && grep -q '^vehicle engine: electric$' "$T/out" \
+        && grep -q '^Android Auto DPI: 160$' "$T/out" \
         && grep -q 'set: .*cluster_video.pause_hidden' "$T/out" \
         && grep -q 'set: .*aa_cluster.turncard_off' "$T/out" \
         && grep -q 'set: .*aa_cluster.keyframe_refocus_off' "$T/out" \
+        && grep -q 'set: .*mibr-carplay111-zoom.inverted' "$T/out" \
         && grep -q '^cluster map choice (long roller press): Audi$' "$T/out" || { cat "$T/out"; fail "$sh" "status page rc=$rc"; }
-    # No saved choice: the phone map, as the Java default.
-    rm -f "$T/st/root/cluster_map_source"
-    CP_GEM_DIR=$G CP_TMP=$T/st/tmp CP_ROOT=$T/st/root "$sh" "$R" status > "$T/out" 2>&1; rc=$?
+    # No saved choices: defaults match Java/C defaults.
+    rm -f "$T/st/root/cluster_map_source" "$T/st/root/mibr-carplay111-wireless-fps" \
+          "$T/st/root/carplay_vehicle_engine" "$T/st/root/aa_cluster.dpi" \
+          "$T/st/root/mibr-carplay111-zoom.inverted"
+    CP_GEM_DIR=$G CP_TMP=$T/st/tmp CP_ROOT=$T/st/root CP_PERSIST=$T/st/persist "$sh" "$R" status > "$T/out" 2>&1; rc=$?
     [ $rc -eq 0 ] && grep -q '^cluster map choice (long roller press): phone$' "$T/out" \
-        || { cat "$T/out"; fail "$sh" "status page default map rc=$rc"; }
+        && grep -q '^wireless CarPlay FPS cap: 24 (default)$' "$T/out" \
+        && grep -q '^vehicle engine: gasoline (default)$' "$T/out" \
+        && grep -q '^Android Auto DPI: 125 (default)$' "$T/out" \
+        || { cat "$T/out"; fail "$sh" "status page default rc=$rc"; }
+    # wireless_fps cycle: default(24) -> 30 -> 15 -> removed(24)
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" wireless_fps > /dev/null 2>&1 && [ "$(cat "$T/st/root/mibr-carplay111-wireless-fps")" = 30 ] \
+        || fail "$sh" "wireless_fps -> 30"
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" wireless_fps > /dev/null 2>&1 && [ "$(cat "$T/st/root/mibr-carplay111-wireless-fps")" = 15 ] \
+        || fail "$sh" "wireless_fps -> 15"
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" wireless_fps > /dev/null 2>&1 && [ ! -e "$T/st/root/mibr-carplay111-wireless-fps" ] \
+        || fail "$sh" "wireless_fps -> default"
+    # zoom_invert toggle: off -> on -> off
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" zoom_invert > /dev/null 2>&1 && [ -e "$T/st/root/mibr-carplay111-zoom.inverted" ] \
+        || fail "$sh" "zoom_invert -> on"
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" zoom_invert > /dev/null 2>&1 && [ ! -e "$T/st/root/mibr-carplay111-zoom.inverted" ] \
+        || fail "$sh" "zoom_invert -> off"
+    # vehicle_engine cycle: default(gasoline) -> diesel -> electric -> cng -> removed(gasoline)
+    for ve in diesel electric cng; do
+        CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" vehicle_engine > /dev/null 2>&1 \
+            && [ "$(cat "$T/st/root/carplay_vehicle_engine")" = "$ve" ] || fail "$sh" "vehicle_engine -> $ve"
+    done
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" vehicle_engine > /dev/null 2>&1 \
+        && [ ! -e "$T/st/root/carplay_vehicle_engine" ] || fail "$sh" "vehicle_engine -> default"
+    # aa_dpi cycle: default(125) -> 160 -> 200 -> 100 -> removed(125)
+    for dpi in 160 200 100; do
+        CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" aa_dpi > /dev/null 2>&1 \
+            && [ "$(cat "$T/st/root/aa_cluster.dpi")" = "$dpi" ] || fail "$sh" "aa_dpi -> $dpi"
+    done
+    CP_GEM_DIR=$G CP_ROOT=$T/st/root "$sh" "$R" aa_dpi > /dev/null 2>&1 \
+        && [ ! -e "$T/st/root/aa_cluster.dpi" ] || fail "$sh" "aa_dpi -> default"
     # 1.6: the 1.5 turn-card switch is gone (always on with route guidance, issue #56)
     [ ! -e "$G/scripts/carplay/aa_turncard.sh" ] || fail "$sh" "aa_turncard button still in the menu"
     CP_GEM_DIR=$G "$sh" "$R" remove_menu > /dev/null 2>&1; rc=$?

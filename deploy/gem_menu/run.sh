@@ -89,22 +89,36 @@ cluster_switch() {
 
 # Opt-in marker switch: $1 = file, $2 = text when ON, $3 = text when OFF.
 marker_toggle() {
-    mount -uw /mnt/app 2>/dev/null
+    [ -z "${CP_ROOT:-}" ] && mount -uw /mnt/app 2>/dev/null
     if [ -e "$1" ]; then
-        remove_marker "$1"; sync
+        remove_marker "$1"
+        [ -z "${CP_ROOT:-}" ] && sync
         echo "DONE. $3"
     else
         : > "$1" || { echo "FAILED: cannot create $1"; exit 1; }
-        sync
+        [ -z "${CP_ROOT:-}" ] && sync
         echo "DONE. $2"
     fi
 }
 
+# Write a single-value override file, or remove it when returning to the default.
+# $1 = file, $2 = new value, $3 = default value.
+write_or_default() {
+    [ -z "${CP_ROOT:-}" ] && mount -uw /mnt/app 2>/dev/null
+    if [ "$2" = "$3" ]; then
+        remove_marker "$1"
+    else
+        echo "$2" > "$1" || { echo "FAILED: cannot write $1"; exit 1; }
+    fi
+    [ -z "${CP_ROOT:-}" ] && sync
+}
+
 # Read-only status page: what the cluster video renderer and the hooks report right now.
-# Paths overridable for the host test (CP_TMP, CP_ROOT).
+# Paths overridable for the host test (CP_TMP, CP_ROOT, CP_PERSIST).
 status_page() {
     TD=${CP_TMP:-/tmp}
     RD=${CP_ROOT:-/mnt/app/root}
+    PD=${CP_PERSIST:-/mnt/persist/carplay}
     echo "== Cluster video (altscreen_render)"
     if [ -f "$TD/altscreen_render.status" ]; then
         grep -E '^(state|source|decoder|hw_off|frames|connections|keyframe_requests|damaged)=' \
@@ -132,14 +146,49 @@ status_page() {
     else
         echo "no Android Auto session this boot"
     fi
+    echo "== Wireless CarPlay / Android Auto"
+    if [ -f "$TD/carplay_wireless_ready" ]; then
+        echo "daemon: ready"
+    else
+        echo "daemon: not running (no $TD/carplay_wireless_ready)"
+    fi
+    rfcomm=$(tr -d '\r\n' < "$TD/carplay_rfcomm_active" 2>/dev/null || true)
+    [ -n "$rfcomm" ] && echo "rfcomm active: $rfcomm"
+    fb=$(tr '\r\n' '  ' < "$TD/carplay_bt_fallback" 2>/dev/null | sed 's/^ *//;s/  */ /g;s/ *$//' || true)
+    [ -n "$fb" ] && echo "bt fallback: $fb"
+    if [ -d "$PD/pairing" ]; then
+        pcount=0
+        for pe in "$PD/pairing"/*; do
+            [ -e "$pe" ] && pcount=$((pcount + 1))
+        done
+        echo "paired peers: $pcount"
+    fi
     echo "== Options"
     # Java (ClusterMapPreference) reads this once at MMI start; anything but "audi" = phone.
     map=phone
     [ "$(cat "$RD/cluster_map_source" 2>/dev/null)" = audi ] && map=Audi
     echo "cluster map choice (long roller press): $map"
+    wfps=$(tr -d ' \t\r\n' < "$RD/mibr-carplay111-wireless-fps" 2>/dev/null || true)
+    if [ -n "$wfps" ]; then
+        echo "wireless CarPlay FPS cap: $wfps"
+    else
+        echo "wireless CarPlay FPS cap: 24 (default)"
+    fi
+    veng=$(tr -d ' \t\r\n' < "$RD/carplay_vehicle_engine" 2>/dev/null || true)
+    if [ -n "$veng" ]; then
+        echo "vehicle engine: $veng"
+    else
+        echo "vehicle engine: gasoline (default)"
+    fi
+    adpi=$(tr -d ' \t\r\n' < "$RD/aa_cluster.dpi" 2>/dev/null || true)
+    if [ -n "$adpi" ]; then
+        echo "Android Auto DPI: $adpi"
+    else
+        echo "Android Auto DPI: 125 (default)"
+    fi
     for m in cluster_video.pause_hidden aa_cluster.keyframe_refocus_off aa_cluster.daynight aa_cluster.turncard_off aa_cluster.off \
              aa_cluster.uiconfig_legacy aa_cluster.insets \
-             mibr-carplay111-view.animation mibr-carplay111-viewareas.single; do
+             mibr-carplay111-view.animation mibr-carplay111-viewareas.single mibr-carplay111-zoom.inverted; do
         [ -e "$RD/$m" ] && echo "set: $RD/$m"
     done
     return 0
@@ -283,6 +332,66 @@ case $ACT in
             echo "DONE. Short voice-key press: Siri while CarPlay is connected."
         fi
         ;;
+    wireless_fps)
+        # Cap CarPlay cluster video FPS over Wi-Fi only (default 24; read on /info per connection).
+        RD=${CP_ROOT:-/mnt/app/root}
+        F=$RD/mibr-carplay111-wireless-fps
+        cur=$(tr -d ' \t\r\n' < "$F" 2>/dev/null || true)
+        case $cur in
+            30) next=15 ;;
+            15) next=24 ;;
+            *)  next=30 ;;
+        esac
+        write_or_default "$F" "$next" 24
+        if [ "$next" = 24 ]; then
+            echo "DONE. Wireless CarPlay cluster FPS cap: 24 fps (default, from the next connection)."
+        else
+            echo "DONE. Wireless CarPlay cluster FPS cap: $next fps (from the next connection)."
+        fi
+        ;;
+    zoom_invert)
+        # Opt-in: invert rotary/roller zoom direction on the CarPlay cluster map.
+        RD=${CP_ROOT:-/mnt/app/root}
+        marker_toggle "$RD/mibr-carplay111-zoom.inverted" \
+            "CarPlay cluster map roller zoom inverted (from the next connection)." \
+            "CarPlay cluster map roller zoom normal (default, from the next connection)."
+        ;;
+    vehicle_engine)
+        # iAP2 VehicleInformation engine type (gasoline | diesel | electric | cng).
+        RD=${CP_ROOT:-/mnt/app/root}
+        F=$RD/carplay_vehicle_engine
+        cur=$(tr -d ' \t\r\n' < "$F" 2>/dev/null || true)
+        case $cur in
+            diesel)   next=electric ;;
+            electric) next=cng ;;
+            cng)      next=gasoline ;;
+            *)        next=diesel ;;
+        esac
+        write_or_default "$F" "$next" gasoline
+        if [ "$next" = gasoline ]; then
+            echo "DONE. Vehicle engine type: gasoline (default, applies at next CarPlay start)."
+        else
+            echo "DONE. Vehicle engine type: $next (applies at next CarPlay start)."
+        fi
+        ;;
+    aa_dpi)
+        # Android Auto cluster DPI override (80..400; default 125 PPI for 12.3" 1440x540 VC).
+        RD=${CP_ROOT:-/mnt/app/root}
+        F=$RD/aa_cluster.dpi
+        cur=$(tr -d ' \t\r\n' < "$F" 2>/dev/null || true)
+        case $cur in
+            160) next=200 ;;
+            200) next=100 ;;
+            100) next=125 ;;
+            *)   next=160 ;;
+        esac
+        write_or_default "$F" "$next" 125
+        if [ "$next" = 125 ]; then
+            echo "DONE. Android Auto cluster DPI: 125 (default, from the next phone connection)."
+        else
+            echo "DONE. Android Auto cluster DPI: $next (from the next phone connection)."
+        fi
+        ;;
     aa_daynight)
         # Opt-in: the Android Auto cluster map follows the MMI day/night design (Light by
         # day, Dark by night) instead of always Dark. Experimental. The theme is picked when
@@ -383,7 +492,7 @@ case $ACT in
         echo "DONE. CarPlay-RGI menu removed; it disappears after the next reboot."
         ;;
     *)
-        echo "usage: run.sh install|uninstall|logs|lsd|verbose|status|altscreen_on|altscreen_off|rgd_enable|rgd_disable|aa_cluster_on|aa_cluster_off|aa_daynight|aa_refocus|pause_hidden|touchpad_dpad_on|touchpad_dpad_off|grid|safearea|safearea_reset|singleview|cluster_maneuver|cluster_eta|cluster_speed|cluster_compass|cluster_wide_all|reacquire|hwdec|hwdelay|noasm|siri_short|omxprobe|remove_menu"
+        echo "usage: run.sh install|uninstall|logs|lsd|verbose|status|altscreen_on|altscreen_off|rgd_enable|rgd_disable|aa_cluster_on|aa_cluster_off|aa_daynight|aa_refocus|aa_dpi|pause_hidden|touchpad_dpad_on|touchpad_dpad_off|grid|safearea|safearea_reset|singleview|cluster_maneuver|cluster_eta|cluster_speed|cluster_compass|cluster_wide_all|zoom_invert|wireless_fps|vehicle_engine|reacquire|hwdec|hwdelay|noasm|siri_short|omxprobe|remove_menu"
         exit 2
         ;;
 esac
