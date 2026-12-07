@@ -73,7 +73,7 @@ static void *focus_ready_sink;
 /* Session state, receiver thread only. */
 static void *cur;
 static uint64_t next_check, back_at, last_refocus, last_wanted;
-static int paused;
+static int paused, prev_wanted;
 
 /* A setup is the start of a session whatever the tick saw of the last one's end (the sink
  * object is reused, and a closed channel is only noticed by a tick that runs while it is
@@ -83,6 +83,7 @@ void aa_focus_setup_done(void *sink) {
     cur = sink;
     next_check = back_at = 0;
     paused = 0;
+    prev_wanted = 0;
 }
 
 int aa_focus_is_paused(void *sink) {
@@ -91,12 +92,13 @@ int aa_focus_is_paused(void *sink) {
 
 void aa_focus_tick(void *sink, aa_set_focus_fn set_focus) {
     uint64_t now;
-    int want_pause, wanted, new_wait = 0;
+    int want_pause, wanted, due, rising, new_wait = 0;
     if (!sink || !set_focus) return;
     if (sink != cur || !((const unsigned char *)sink)[4]) {   /* new session or channel closed */
         cur = ((const unsigned char *)sink)[4] ? sink : NULL;
         next_check = back_at = 0;
         paused = 0;                       /* a new sink starts PROJECTED (secondary_setup) */
+        prev_wanted = 0;
         if (!cur) {
             focus_ready_sink = NULL;
             return;
@@ -111,7 +113,11 @@ void aa_focus_tick(void *sink, aa_set_focus_fn set_focus) {
             aa_log("focus.refocus projected (key frame expected)");
         }
     }
-    if (now < next_check) return;
+    due = (now >= next_check);
+    wanted = aa_tee_keyframe_wanted();
+    rising = wanted && !prev_wanted;
+    prev_wanted = wanted;
+    if (!due && !rising) return;
     next_check = now + FOCUS_CHECK_MS;
 
     want_pause = aa_marker(AA_MARKER_PAUSE_HIDDEN) && focus_hidden();
@@ -130,7 +136,6 @@ void aa_focus_tick(void *sink, aa_set_focus_fn set_focus) {
      * ~0.3 s the phone took to restart the stream after a bounce was then served 10 s later,
      * after the key frame had come, and restarted the stream a second time for nothing
      * (issue #79, car log 001: focus.refocus at 404.2 s and again at 414.2 s). */
-    wanted = aa_tee_keyframe_wanted();
     if (wanted) {
         new_wait = !last_wanted || now - last_wanted > WANT_QUIET_MS;
         last_wanted = now;

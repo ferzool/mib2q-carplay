@@ -142,6 +142,17 @@ int main(int argc, char **argv) {
     assert(calls == 6 && last_mode == 1);
     wanted = 0;
 
+    /* A rising key-frame request bypasses FOCUS_CHECK_MS and fires immediately. */
+    usleep(300000);
+    aa_focus_tick(sink, fake_focus);
+    calls = 0;
+    wanted = 1;
+    aa_focus_tick(sink, fake_focus);
+    assert(calls == 1 && last_mode == 2);
+    run(sink, 80);
+    assert(calls == 2 && last_mode == 1);
+    wanted = 0;
+
     /* A new sink does nothing before its setup (its own PROJECTED would override a NATIVE
      * sent first), then starts from scratch. */
     calls = 0;

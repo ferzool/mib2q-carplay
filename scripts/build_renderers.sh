@@ -59,17 +59,18 @@ MSYS_NO_PATHCONV=1 docker run --rm --platform=linux/amd64 -v "$DOCKER_SRC":/src 
   gen_stub libscreen.so.1  "\bscreen_[a-z_]+"      $MR_SRCS
   gen_stub libEGL.so.1     "\begl[A-Z][A-Za-z0-9]+" $MR_SRCS ../common/gl_program_cache.h
   gen_stub libGLESv2.so.1  "\bgl[A-Z][A-Za-z0-9]+"  $MR_SRCS
+  ARCH_FLAGS="-march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16"
   SCENE_OBJECTS=""
   for source in scene/scene.cpp scene/geometry.cpp scene/layout.cpp scene/lane_panel.cpp; do
     object=/tmp/maneuver-scene-qnx/$(basename "$source" .cpp).o
-    $CXX -O2 -std=c++11 -Wall -Wextra -fno-exceptions -fno-rtti \
+    $CXX $ARCH_FLAGS -O2 -std=c++11 -Wall -Wextra -fno-exceptions -fno-rtti \
         -D__QNX__ -DPLATFORM_QNX -fdata-sections -ffunction-sections $GRID \
         -I. -I../common -I"$ABI_INCLUDE" -c "$source" -o "$object"
     SCENE_OBJECTS="$SCENE_OBJECTS $object"
   done
   rm -f /tmp/libmaneuver_scene.a
   $AR rcs /tmp/libmaneuver_scene.a $SCENE_OBJECTS && cp /tmp/libmaneuver_scene.a /src/build/ 2>/dev/null || true
-  $CC -O2 -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX -fdata-sections -ffunction-sections $GRID \
+  $CC $ARCH_FLAGS -O2 -std=gnu99 -Wall -D__QNX__ -DPLATFORM_QNX -fdata-sections -ffunction-sections $GRID \
       -I. -I../common -I"$ABI_INCLUDE" $MR_SRCS $SCENE_OBJECTS \
       -o /src/build/maneuver_render \
       -Wl,--gc-sections -Wl,--allow-shlib-undefined \
