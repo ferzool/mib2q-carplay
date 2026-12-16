@@ -225,12 +225,9 @@ static void link_packet(coverart_stream_t *s, const uint8_t *p, size_t len, uint
         held = &s->pending[seq];
         if (held->data) return;
         if (len > COVERART_STREAM_MAX_PENDING - s->pending_bytes) {
-            /* Never splice a gap into an image. Abandon incomplete transfers
-             * at the memory bound; a fresh first-data packet can restart. */
+            /* A gap invalidates incomplete transfers, not an image or clear
+             * already completed in this delivery. This is not a link reset. */
             transfers_clear(s);
-            free(*image);
-            *image = NULL;
-            *image_len = 0;
             s->have_seq = 1;
             s->next_seq = seq;
         } else {

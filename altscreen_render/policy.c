@@ -6,6 +6,7 @@
  */
 #include "policy.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,16 +27,20 @@ static void starts_load(const char *record, struct hw_starts *st) {
     fclose(f);
 }
 
-static void starts_save(const char *record, const struct hw_starts *st) {
+static int starts_save(const char *record, const struct hw_starts *st) {
     FILE *f = fopen(record, "w");
-    if (!f) return;
-    fprintf(f, "%u %u %llu\n", st->starts, st->rounds, st->until_ms);
-    fclose(f);
+    int written;
+    if (!f) return 0;
+    written = fprintf(f, "%u %u %llu\n", st->starts, st->rounds, st->until_ms);
+    return fclose(f) == 0 && written >= 0;
 }
 
 int altr_hw_starts_begin(const char *record, const char *off_boot, uint64_t now_ms, uint64_t *defer_until) {
     struct hw_starts st;
     starts_load(record, &st);
+    /* The record survives renderer restarts even if the sibling off marker
+     * could not be created. An explicit fresh try clears both files. */
+    if (st.rounds >= ALTR_HW_ROUNDS_MAX) return ALTR_HW_OFF;
     if (st.until_ms && now_ms < st.until_ms) {
         *defer_until = st.until_ms;
         return ALTR_HW_DEFER;
@@ -44,8 +49,12 @@ int altr_hw_starts_begin(const char *record, const char *off_boot, uint64_t now_
         st.starts = 0;
         if (++st.rounds >= ALTR_HW_ROUNDS_MAX) {
             int fd = open(off_boot, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (fd >= 0) close(fd);
-            starts_save(record, &st);
+            if (fd >= 0) {
+                close(fd);
+            } else {
+                fprintf(stderr, "altscreen_render: cannot create %s: %s\n", off_boot, strerror(errno));
+            }
+            if (!starts_save(record, &st) && fd < 0) return ALTR_HW_OFF_LOCAL;
             return ALTR_HW_OFF;
         }
         st.until_ms = now_ms + ALTR_HW_COOLDOWN_MS;
@@ -88,8 +97,11 @@ int altr_hw_fail_persists(int source_keeps_hangs, int video_core_hung) {
 }
 
 int altr_keyframe_due(uint64_t now_ms, uint64_t *last_ms, uint64_t min_gap_ms) {
-    if (*last_ms && now_ms - *last_ms < min_gap_ms) return 0;
-    *last_ms = now_ms ? now_ms : 1;
+    /* Zero means no request yet. Reserve the unreachable maximum uptime
+     * for a request made at zero, without shifting the next deadline. */
+    uint64_t last = *last_ms == UINT64_MAX ? 0 : *last_ms;
+    if (*last_ms && (now_ms < last || now_ms - last < min_gap_ms)) return 0;
+    *last_ms = now_ms ? now_ms : UINT64_MAX;
     return 1;
 }
 

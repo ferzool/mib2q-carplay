@@ -172,6 +172,33 @@ static void explicit_artwork_clear(void) {
     reset();
 }
 
+/* Fill the reorder queue just short of its limit, then complete an event and
+ * cross the limit in the same delivery. A gap drops the partial file, not the
+ * completed event. A subsequent image must still be delivered. */
+static void gap_after_completion(int clear) {
+    static const uint8_t payload[65525] = {7, 0};
+    size_t n;
+    uint8_t seq = 5;
+    n = data(wire, 1, 1, 0x80, jpg, 300);
+    feed(wire, n);
+    while (COVERART_STREAM_MAX_PENDING - stream.pending_bytes >= 65535) {
+        n = packet(wire, seq++, 2, 0x40, payload, sizeof(payload));
+        feed(wire, n);
+    }
+    assert(!image && stream.pending_bytes);
+    n = clear ? setup(wire, 2, 1, 0, 2) : data(wire, 2, 1, 0x40, jpg + 300, 300);
+    n += data(wire + n, 3, 2, 0x80, newer, 300);
+    /* Sequence 4 never arrived. Do not splice this continuation onto file 2. */
+    n += data(wire + n, seq++, 2, 0x40, newer + 300, 300);
+    feed(wire, n);
+    expect(jpg, clear ? 0 : sizeof(jpg));
+    assert(!stream.pending_bytes && !stream.files[2].started);
+    n = data(wire, seq, 3, 0xc0, newer, sizeof(newer));
+    feed(wire, n);
+    expect(newer, sizeof(newer));
+    reset();
+}
+
 static void checksums_order_and_wrap(void) {
     size_t n = data(wire, 254, 1, 0x80, jpg, 200);
     feed(wire, n);
@@ -338,6 +365,8 @@ int main(void) {
     fragmented_and_batched();
     file_identity_and_lifecycle();
     explicit_artwork_clear();
+    gap_after_completion(0);
+    gap_after_completion(1);
     checksums_order_and_wrap();
     size_only_setup();
     negotiated_sessions();

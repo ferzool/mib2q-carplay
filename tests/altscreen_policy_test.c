@@ -48,6 +48,19 @@ int main(int argc, char **argv) {
     put(rec, "garbage");                                 /* unreadable record = fresh start */
     assert(altr_hw_starts_begin(rec, off, now, &until) == ALTR_HW_GO);
 
+    /* The start record is also a boot-local stop when the off marker cannot be
+     * created. Use a regular file as a parent so failure is independent of uid. */
+    {
+        char blocked[512];
+        snprintf(blocked, sizeof(blocked), "%s/hw.starts/off", argv[1]);
+        put(rec, "3 1 0\n");
+        assert(altr_hw_starts_begin(rec, blocked, now, &until) == ALTR_HW_OFF);
+        assert(access(blocked, F_OK) != 0);
+        assert(altr_hw_starts_begin(rec, blocked, now + ALTR_HW_COOLDOWN_MS, &until) == ALTR_HW_OFF);
+        altr_hw_starts_clear(rec); /* explicit retry resets the budget */
+        assert(altr_hw_starts_begin(rec, blocked, now, &until) == ALTR_HW_GO);
+    }
+
     /* Yield stamp: uptime ms + hold, nothing for missing, empty, zero or garbled stamps. */
     assert(altr_yield_parse("12345\n", 3000) == 15345);
     assert(altr_yield_parse("", 3000) == 0 && altr_yield_parse("0\n", 3000) == 0);
@@ -71,6 +84,10 @@ int main(int argc, char **argv) {
         assert(altr_keyframe_due(12000, &last, 2000) == 1);
         last = 0;
         assert(altr_keyframe_due(0, &last, 2000) == 1 && last != 0);   /* uptime 0 still counts */
+        assert(altr_keyframe_due(0, &last, 2000) == 0);
+        assert(altr_keyframe_due(1999, &last, 2000) == 0);
+        assert(altr_keyframe_due(2000, &last, 2000) == 1);
+        assert(altr_keyframe_due(1, &last, 2000) == 0); /* no unsigned wrap on a backwards clock */
     }
 
     /* A frozen picture survives a connection from its own source, not from another one. */
