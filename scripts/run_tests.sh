@@ -153,6 +153,13 @@ cc -std=gnu99 -O2 -Wall -Wextra -Werror -pedantic -Ialtscreen_render \
     tests/altscreen_view_test.c altscreen_render/view.c -lm -o "$OUT/altscreen_view"
 "$OUT/altscreen_view"
 
+printf '%-32s ' decoder_budget_contract
+c_rounds=$(sed -n 's/^#define ALTR_HW_ROUNDS_MAX *\([0-9][0-9]*\)u.*/\1/p' altscreen_render/policy.h)
+java_rounds=$(sed -n 's/.*int HW_ROUNDS_MAX = \([0-9][0-9]*\);.*/\1/p' java_patch/com/luka/carplay/connectivity/CarPlaySettings.java)
+[ -n "$c_rounds" ] && [ "$c_rounds" = "$java_rounds" ] \
+    || { echo "FAIL: renderer retry rounds '$c_rounds' vs settings '$java_rounds'"; exit 1; }
+echo "renderer and settings agree on $c_rounds rounds"
+
 printf '%-32s ' altscreen_policy_test
 # Renderer session decisions: bounded hardware starts, yield stamp, hang-only persistence,
 # key-frame pacing, frozen picture on a new connection.
@@ -190,10 +197,17 @@ cc -std=gnu99 -O1 -Wall -Wextra -Werror -DALTR_OMX_CORE_TESTING -Ialtscreen_rend
     tests/altscreen_omx_core_test.c altscreen_render/omx_core.c -lpthread -ldl \
     -o "$OUT/altscreen_omx_core"
 "$OUT/altscreen_omx_core" "$OUT/libfake_omx_core.so"
-if grep -nE 'OMX_Deinit|omx_deinit' altscreen_render/hw_decode.c altscreen_render/omx_probe.c | grep -vE ':[0-9]+:[[:space:]]*/\*|:[0-9]+:[[:space:]]*\*'; then
-    echo "FAIL: hw_decode.c / omx_probe.c must not call OMX_Deinit between sessions"
+# A missing or unreadable source is a failed check, not an empty match list.
+awk '
+    /OMX_Deinit|omx_deinit/ && !/^[[:space:]]*(\/\*|\*)/ {
+        print FILENAME ":" FNR ":" $0
+        bad = 1
+    }
+    END { if (bad) exit 1 }
+' altscreen_render/hw_decode.c altscreen_render/omx_probe.c || {
+    echo "FAIL: could not verify that hw_decode.c / omx_probe.c avoid OMX_Deinit between sessions"
     exit 1
-fi
+}
 
 printf '%-32s ' alt111_video_test
 # CarPlay stream-111 core: a slow renderer skips to the next IDR instead of a reconnect.

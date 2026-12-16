@@ -105,6 +105,7 @@ static void file_payload(coverart_stream_t *s, uint8_t session, const uint8_t *p
             *image_len = 0;
             s->last_image_order = ++s->order;
             s->have_image_order = 1;
+            file_clear(f); /* completed clear; allow a fresh first chunk to reuse this ID */
             return;
         }
         f->kind = 1;

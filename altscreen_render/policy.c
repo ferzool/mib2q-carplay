@@ -18,26 +18,49 @@ struct hw_starts {
     unsigned long long until_ms;
 };
 
-static void starts_load(const char *record, struct hw_starts *st) {
+static int starts_load(const char *record, struct hw_starts *st) {
     FILE *f;
+    int ok;
     memset(st, 0, sizeof(*st));
     f = fopen(record, "r");
-    if (!f) return;
+    if (!f) return errno == ENOENT;
     if (fscanf(f, "%u %u %llu", &st->starts, &st->rounds, &st->until_ms) != 3) memset(st, 0, sizeof(*st));
-    fclose(f);
+    ok = !ferror(f);
+    return fclose(f) == 0 && ok;
 }
 
+/* Only replace the last good count after the next one has been written and
+ * closed. A storage failure must never grant a fresh, uncounted start. */
 static int starts_save(const char *record, const struct hw_starts *st) {
-    FILE *f = fopen(record, "w");
-    int written;
-    if (!f) return 0;
-    written = fprintf(f, "%u %u %llu\n", st->starts, st->rounds, st->until_ms);
-    return fclose(f) == 0 && written >= 0;
+    size_t size = strlen(record) + sizeof(".new");
+    char *tmp = malloc(size);
+    FILE *f;
+    int ok = 0;
+    if (!tmp) return 0;
+    snprintf(tmp, size, "%s.new", record);
+    f = fopen(tmp, "w");
+    if (f) {
+        int n = fprintf(f, "%u %u %llu\n", st->starts, st->rounds, st->until_ms);
+        ok = fclose(f) == 0 && n >= 0 && rename(tmp, record) == 0;
+        if (!ok) unlink(tmp);
+    }
+    free(tmp);
+    return ok;
+}
+
+static int starts_off(const char *off_boot) {
+    int fd = open(off_boot, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        fprintf(stderr, "altscreen_render: cannot create %s: %s\n", off_boot, strerror(errno));
+        return ALTR_HW_OFF_LOCAL;
+    }
+    close(fd);
+    return ALTR_HW_OFF;
 }
 
 int altr_hw_starts_begin(const char *record, const char *off_boot, uint64_t now_ms, uint64_t *defer_until) {
     struct hw_starts st;
-    starts_load(record, &st);
+    if (!starts_load(record, &st)) return starts_off(off_boot);
     /* The record survives renderer restarts even if the sibling off marker
      * could not be created. An explicit fresh try clears both files. */
     if (st.rounds >= ALTR_HW_ROUNDS_MAX) return ALTR_HW_OFF;
@@ -48,24 +71,17 @@ int altr_hw_starts_begin(const char *record, const char *off_boot, uint64_t now_
     if (st.starts >= ALTR_HW_START_MAX) {
         st.starts = 0;
         if (++st.rounds >= ALTR_HW_ROUNDS_MAX) {
-            int fd = open(off_boot, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-            if (fd >= 0) {
-                close(fd);
-            } else {
-                fprintf(stderr, "altscreen_render: cannot create %s: %s\n", off_boot, strerror(errno));
-            }
-            if (!starts_save(record, &st) && fd < 0) return ALTR_HW_OFF_LOCAL;
-            return ALTR_HW_OFF;
+            int rc = starts_off(off_boot);
+            return starts_save(record, &st) ? ALTR_HW_OFF : rc;
         }
         st.until_ms = now_ms + ALTR_HW_COOLDOWN_MS;
-        starts_save(record, &st);
+        if (!starts_save(record, &st)) return starts_off(off_boot);
         *defer_until = st.until_ms;
         return ALTR_HW_DEFER;
     }
     st.until_ms = 0;
     st.starts++;
-    starts_save(record, &st);
-    return ALTR_HW_GO;
+    return starts_save(record, &st) ? ALTR_HW_GO : starts_off(off_boot);
 }
 
 void altr_hw_starts_clear(const char *record) {
