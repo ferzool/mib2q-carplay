@@ -98,7 +98,8 @@ cc -std=gnu99 -O2 -Wall -Wextra -Werror -Ihook \
     -DENABLE_LOGGING=0 -DENABLE_STATE_TRACE=1 \
     tests/state_trace_test.c hook/framework/state_trace.c \
     hook/framework/iap2_protocol.c -o "$OUT/state_trace"
-"$OUT/state_trace" && echo OK
+"$OUT/state_trace"
+echo OK
 
 printf '%-32s ' signal_guard_test
 cc -std=gnu99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
@@ -118,7 +119,8 @@ cc -std=gnu99 -O2 -Wall -Wextra -Werror -Ihook \
     -DENABLE_LOGGING=0 -DENABLE_STATE_TRACE=1 \
     tests/state_trace_logger_test.c hook/framework/logging.c \
     -lpthread -ldl -o "$OUT/state_trace_logger"
-"$OUT/state_trace_logger" && echo OK
+"$OUT/state_trace_logger"
+echo OK
 
 printf '%-32s ' local_protocols
 python3 scripts/check_local_protocols.py

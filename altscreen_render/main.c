@@ -171,6 +171,7 @@ struct source {
     const char *hw_off_marker;  /* persistent "hardware decode off" switch */
     const char *hw_off_boot;    /* the same for this boot (/tmp) */
     const char *hw_settle_marker; /* present => wait ALTR_HW_MIN_UPTIME_S before hardware (NULL = always) */
+    int hw_off_local;           /* neither boot marker nor exhausted start record could be saved */
     int hw_hang_persists;       /* a hung video core also writes hw_off_marker (else this boot only) */
     int sw_threads;             /* software decoder frame threads; 1 = low delay */
     int sw_fast;                /* software decoder skips deblocking (altr_decode_create_opts) */
@@ -533,7 +534,7 @@ static void gl_shutdown(struct app *a) {
 #ifdef PLATFORM_QNX
 /* Hardware decode markers: see struct source. */
 static int hw_wanted(const struct source *s) {
-    return access(s->hw_off_marker, F_OK) != 0 && access(s->hw_off_boot, F_OK) != 0;
+    return !s->hw_off_local && access(s->hw_off_marker, F_OK) != 0 && access(s->hw_off_boot, F_OK) != 0;
 }
 
 /* Hardware decode off after a failure: always for this boot (/tmp); also after a reboot
@@ -652,18 +653,21 @@ static void hw_starts_clear(const struct source *s) {
     altr_hw_starts_clear(p);
 }
 
-/* 0 = go ahead (counted), 1 = software until *defer_until, -1 = hardware off for this boot. */
-static int hw_starts_begin(const struct source *s, uint64_t now, uint64_t *defer_until) {
+/* 0 = go ahead (counted), 1 = software until *defer_until, negative = hardware off. */
+static int hw_starts_begin(struct source *s, uint64_t now, uint64_t *defer_until) {
     char p[160];
     int rc;
     hw_starts_path(s, p, sizeof(p));
     rc = altr_hw_starts_begin(p, s->hw_off_boot, now, defer_until);
-    if (rc == ALTR_HW_OFF) {
-        snprintf(g_hw_off_reason, sizeof(g_hw_off_reason), "%s", s->hw_off_boot);
+    if (rc < 0) {
+        s->hw_off_local = rc == ALTR_HW_OFF_LOCAL;
+        snprintf(g_hw_off_reason, sizeof(g_hw_off_reason), "%s",
+                 access(s->hw_off_boot, F_OK) == 0 ? s->hw_off_boot : "start limit");
         fprintf(stderr,
                 "altscreen_render: %s hardware decoder never produced a picture in "
-                "%u starts; hardware decode off for this boot\n",
-                s->name, ALTR_HW_START_MAX * ALTR_HW_ROUNDS_MAX);
+                "%u starts; hardware decode off for this %s\n",
+                s->name, ALTR_HW_START_MAX * ALTR_HW_ROUNDS_MAX,
+                s->hw_off_local ? "process (cannot save start limit)" : "boot");
     } else if (rc == ALTR_HW_DEFER && *defer_until > now) {
         fprintf(stderr,
                 "altscreen_render: %s hardware decoder: %u starts without a picture; "
@@ -1054,7 +1058,7 @@ int main(void) {
 
     uint8_t buf[32768];
     while (!g_stop) {
-        const struct source *s = NULL;
+        struct source *s = NULL;
         int fd = -1;
         int upgrade = 0;            /* planned reconnect from software to hardware decode */
         int dropped = 0;            /* waiting: stream discarded or decoder state lost, resume needs a reconnect */
@@ -1103,9 +1107,11 @@ int main(void) {
         g_hw_off_reason[0] = 0;
 #ifdef PLATFORM_QNX
         if (!hw_wanted(s)) {
-            const char *why = access(s->hw_off_boot, F_OK) == 0 ? s->hw_off_boot : s->hw_off_marker;
+            const char *why = s->hw_off_local                     ? "start limit"
+                              : access(s->hw_off_boot, F_OK) == 0 ? s->hw_off_boot
+                                                                  : s->hw_off_marker;
             snprintf(g_hw_off_reason, sizeof(g_hw_off_reason), "%s", why);
-            fprintf(stderr, "altscreen_render: %s hardware decode OFF (%s present); software decode\n", s->name, why);
+            fprintf(stderr, "altscreen_render: %s hardware decode OFF (%s); software decode\n", s->name, why);
         }
 #endif
         write_status("connected", a.last_w, a.last_h, a.frames);

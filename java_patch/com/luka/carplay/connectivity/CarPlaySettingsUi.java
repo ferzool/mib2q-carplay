@@ -360,7 +360,9 @@ public final class CarPlaySettingsUi {
                         public void itemSelected(int id, int value, int unused, int terminal) {
                             if (!CarPlaySettings.valid(key, value)) return;
                             try {
-                                m.setValue(value);
+                                // The shared decoder switch is confirmed only after both phone settings save.
+                                // applyPending reloads the actual state after either success or rollback.
+                                if (key != CarPlaySettings.HW_DECODER) m.setValue(value);
                                 select(key, value);
                             } catch (Throwable t) {
                                 Log.w(TAG, "Selection failed: " + t);

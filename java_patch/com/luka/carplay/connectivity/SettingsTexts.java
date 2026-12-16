@@ -20,10 +20,18 @@ public final class SettingsTexts {
 
     static String language(String locale) {
         if (locale == null) return "en";
-        if (locale.startsWith("zh_HK") || locale.startsWith("zh_TW") || locale.startsWith("zh-Hant")) return "zh_HK";
+        locale = locale.replace('-', '_');
         int end = locale.indexOf('_');
-        if (end < 0) end = locale.indexOf('-');
         String language = end < 0 ? locale : locale.substring(0, end);
+        if ("zh".equalsIgnoreCase(language)) {
+            // An explicit script takes precedence over the region (e.g. zh-Hans-TW).
+            String tag = locale.substring(end + 1);
+            int next = tag.indexOf('_');
+            if (next >= 0) tag = tag.substring(0, next);
+            if ("HK".equalsIgnoreCase(tag) || "TW".equalsIgnoreCase(tag) || "Hant".equalsIgnoreCase(tag))
+                return "zh_HK";
+            return "zh";
+        }
         // Restrict resource names, also providing an English fallback for other MMI languages.
         String supported = "|en|de|ru|uk|es|fr|it|nl|pl|pt|cs|tr|zh|";
         return supported.indexOf("|" + language + "|") >= 0 ? language : "en";

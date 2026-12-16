@@ -64,6 +64,45 @@ public final class CarPlaySettingsTest {
                         && new File(root, "root/altscreen_render.aa.hwdecode.off").exists(),
                 "OFF for both phone types");
         s.set(CarPlaySettings.HW_DECODER, 1);
+        /* Fail only the second marker write, without depending on the test user's permissions. */
+        File cp = new File(root, "root/altscreen_render.hwdecode.off");
+        File aa = new File(root, "root/altscreen_render.aa.hwdecode.off");
+        File blocked = new File(aa.getPath() + ".mmi-new");
+        check(blocked.mkdir(), "block AA staging file");
+        File guard = new File(blocked, "keep");
+        write(guard, "");
+        try {
+            s.set(CarPlaySettings.HW_DECODER, 0);
+            throw new AssertionError("partial decoder OFF accepted");
+        } catch (java.io.IOException expected) {
+            check(!cp.exists() && !aa.exists(), "failed OFF must roll back the CarPlay marker");
+            check(s.get(CarPlaySettings.HW_DECODER) == 1, "failed OFF must not show as saved");
+        }
+        write(cp, "preserve\n");
+        try {
+            s.set(CarPlaySettings.HW_DECODER, 0);
+            throw new AssertionError("partial decoder OFF accepted with prior marker");
+        } catch (java.io.IOException expected) {
+            check(cp.exists() && !aa.exists(), "rollback must preserve a pre-existing marker");
+        }
+        check(guard.delete() && blocked.delete(), "unblock AA staging file");
+        s.set(CarPlaySettings.HW_DECODER, 0);
+        check(cp.exists() && aa.exists(), "retry both decoder markers");
+        write(starts, "2 1 0\n");
+        check(aaBoot.mkdir(), "block AA boot reset");
+        try {
+            s.set(CarPlaySettings.HW_DECODER, 1);
+            throw new AssertionError("partial decoder ON accepted");
+        } catch (java.io.IOException expected) {
+            check(cp.exists() && aa.exists(), "failed ON must retain both persistent markers");
+            check(
+                    new String(java.nio.file.Files.readAllBytes(starts.toPath()), "UTF-8").equals("2 1 0\n"),
+                    "failed ON must restore the previous start counter");
+        }
+        check(aaBoot.delete(), "unblock AA boot reset");
+        s.set(CarPlaySettings.HW_DECODER, 1);
+        check(!starts.exists() && !cp.exists() && !aa.exists(), "retry ON clears both phone types");
+
         /* Frame rate: 30 (no file) or 60; a hand-set value shows as the nearer one. */
         File fps = new File(root, "root/mibr-carplay111-fps");
         check(
@@ -132,7 +171,14 @@ public final class CarPlaySettingsTest {
             }
         }
         check(SettingsTexts.get("pl_PL", "title").equals(load("pl").getProperty("title")), "MMI Polish locale");
-        check(SettingsTexts.get("zh_TW", "title").equals(load("zh_HK").getProperty("title")), "traditional Chinese");
+        String[] traditional = {"zh_TW", "zh-TW", "zh-HK", "zh-Hant", "zh_Hant_TW", "ZH-hk", "zh-TW-x-test"};
+        for (int i = 0; i < traditional.length; i++)
+            check(
+                    SettingsTexts.get(traditional[i], "title").equals(load("zh_HK").getProperty("title")),
+                    traditional[i]);
+        String[] simplified = {"zh", "zh-CN", "zh-Hans", "zh-Hans-TW"};
+        for (int i = 0; i < simplified.length; i++)
+            check(SettingsTexts.get(simplified[i], "title").equals(load("zh").getProperty("title")), simplified[i]);
         check(SettingsTexts.get("ja_JP", "title").equals(english.getProperty("title")), "unsupported locale fallback");
         System.out.println(
                 "CarPlaySettingsTest: GEM parity, persistence, failure handling and 14 translation bundles PASS");

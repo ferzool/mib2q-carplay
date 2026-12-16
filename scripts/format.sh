@@ -79,9 +79,10 @@ list_files() {
         case "$lang" in
             c)    git ls-files -z -- '*.c' '*.h' ;;
             java) git ls-files -z -- '*.java' ":(exclude)$JAVA_EXCLUDE" ;;
-        esac | while IFS= read -r -d '' f; do [ -f "$f" ] && printf '%s\0' "$f"; done > "$out"
+        esac | while IFS= read -r -d '' f; do
+            if [ -f "$f" ]; then printf '%s\0' "$f"; fi
+        done > "$out"
     fi
-    [ -s "$out" ]
 }
 
 install_clang_format() {
@@ -143,7 +144,10 @@ format_java() {
 [ -n "$langs" ] || langs="c java"
 unformatted=0 any=0
 for lang in $langs; do
-    list_files "$lang" || continue
+    # Keep enumeration outside an || list: errors (including git ls-files) must
+    # reach errexit/pipefail. Only a successfully produced empty list is a skip.
+    list_files "$lang"
+    [ -s "$TOOLS/$lang.list" ] || continue
     any=1
     n=$(tr -cd '\0' < "$TOOLS/$lang.list" | wc -c | tr -d ' ')
     if [ "$check" = 1 ]; then

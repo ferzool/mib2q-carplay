@@ -146,18 +146,7 @@ public final class CarPlaySettings {
         File f = new File(root, PATHS[key]);
         String text = null;
         if (key == HW_DECODER) {
-            /* Same files as GEM "HW decoder ON / OFF", CarPlay and Android Auto together. On
-             * also clears this boot's failure markers and start records: a fresh try. */
-            for (int i = 0; i < HW_OFF.length; i++) {
-                File persistent = new File(root, "root/" + HW_OFF[i]);
-                if (value == 0) {
-                    write(persistent, "\n");
-                    continue;
-                }
-                remove(persistent);
-                remove(new File(temporary, HW_OFF[i]));
-                remove(new File(temporary, HW_OFF[i] + ".starts"));
-            }
+            setHardwareDecoder(value != 0);
             return;
         }
         if (key == FPS) {
@@ -174,6 +163,53 @@ public final class CarPlaySettings {
         if (text == null) remove(f);
         else write(f, text + "\n");
         if (key == GUIDANCE) remove(new File(temporary, "carplay_rgd.disabled"));
+    }
+
+    /* One switch covers both phone types. On a failed save undo only our own
+     * changes, never a pre-existing failure marker. ON also resets the boot
+     * markers and start counters; keep the persistent markers until last. */
+    private void setHardwareDecoder(boolean enable) throws IOException {
+        File[] files = new File[HW_OFF.length * (enable ? 3 : 1)];
+        int n = 0;
+        if (enable) {
+            for (int i = 0; i < HW_OFF.length; i++) {
+                files[n++] = new File(temporary, HW_OFF[i] + ".starts");
+                files[n++] = new File(temporary, HW_OFF[i]);
+            }
+        }
+        for (int i = 0; i < HW_OFF.length; i++) files[n++] = new File(root, "root/" + HW_OFF[i]);
+
+        String[] undo = new String[n];
+        int i = 0;
+        try {
+            for (; i < n; i++) {
+                File f = files[i];
+                if (f.exists()) {
+                    if (!f.isFile()) throw new IOException("Not a decoder marker file: " + f);
+                    if (!enable) continue;
+                    String old = read(f);
+                    if (old == null) throw new IOException("Cannot read " + f);
+                    remove(f);
+                    undo[i] = old;
+                } else if (!enable) {
+                    write(f, "\n");
+                    undo[i] = "";
+                }
+            }
+        } catch (IOException failure) {
+            IOException rollback = null;
+            while (--i >= 0) {
+                if (undo[i] == null) continue;
+                try {
+                    if (enable) write(files[i], undo[i] + "\n");
+                    else remove(files[i]);
+                } catch (IOException e) {
+                    rollback = e; // still restore the other files
+                }
+            }
+            if (rollback != null) throw new IOException(failure + "; decoder rollback failed: " + rollback);
+            throw failure;
+        }
     }
 
     public void requestMapRefresh() throws IOException {
