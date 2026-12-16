@@ -9,6 +9,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.StringTokenizer;
 
 public final class CarPlaySettings {
     public static final int MAP = 0, LAYOUT = 1, GUIDANCE = 2, CARDS = 3, PREVIEW = 4;
@@ -28,6 +29,8 @@ public final class CarPlaySettings {
     /* Frame rates offered: 30 (default, no file) or 60, the two Android Auto knows; the CarPlay
      * hook takes the same file. The cockpit itself captures the map at 30 fps. */
     private static final int[] FPS_VALUES = {30, 60};
+    /* Mirrors ALTR_HW_ROUNDS_MAX in altscreen_render/policy.h. */
+    private static final int HW_ROUNDS_MAX = 2;
     /* Hardware decode is off when any of these exists: the GEM switch writes the two under
      * root/, altscreen_render the /tmp ones after a failure (and its start records). */
     private static final String[] HW_OFF = {"altscreen_render.hwdecode.off", "altscreen_render.aa.hwdecode.off"};
@@ -102,6 +105,25 @@ public final class CarPlaySettings {
         return key >= LAYOUT && key <= WIDE && key != GUIDANCE && key != PREVIEW;
     }
 
+    /* The renderer can record an exhausted budget even when creating its
+     * separate off marker fails. A normal temporary cooldown is not OFF. */
+    private boolean exhausted(String marker) {
+        File record = new File(temporary, marker + ".starts");
+        if (!record.isFile()) return false;
+        String text = read(record);
+        if (text == null) return false;
+        StringTokenizer fields = new StringTokenizer(text);
+        if (fields.countTokens() != 3) return false;
+        try {
+            Integer.parseInt(fields.nextToken()); // starts
+            int rounds = Integer.parseInt(fields.nextToken());
+            Long.parseLong(fields.nextToken()); // cooldown deadline
+            return rounds >= HW_ROUNDS_MAX;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     public int get(int key) {
         if (key < 0 || key >= COUNT) throw new IllegalArgumentException("setting");
         File f = new File(root, PATHS[key]);
@@ -109,7 +131,9 @@ public final class CarPlaySettings {
             /* Also off when the renderer switched it off for this boot: the box then shows
              * what really runs, and ticking it asks for a fresh hardware try. */
             for (int i = 0; i < HW_OFF.length; i++)
-                if (new File(root, "root/" + HW_OFF[i]).exists() || new File(temporary, HW_OFF[i]).exists()) return 0;
+                if (new File(root, "root/" + HW_OFF[i]).exists()
+                        || new File(temporary, HW_OFF[i]).exists()
+                        || exhausted(HW_OFF[i])) return 0;
             return 1;
         }
         if (key == FPS) {

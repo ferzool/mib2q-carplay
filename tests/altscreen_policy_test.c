@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void put(const char *path, const char *text) {
@@ -59,6 +60,33 @@ int main(int argc, char **argv) {
         assert(altr_hw_starts_begin(rec, blocked, now + ALTR_HW_COOLDOWN_MS, &until) == ALTR_HW_OFF);
         altr_hw_starts_clear(rec); /* explicit retry resets the budget */
         assert(altr_hw_starts_begin(rec, blocked, now, &until) == ALTR_HW_GO);
+    }
+
+    /* No hardware start is allowed unless counted. A storage failure before
+     * the first attempt switches off this boot if possible, else the process. */
+    {
+        char missing[512], unavailable[512], staging[512];
+        snprintf(missing, sizeof(missing), "%s/missing/start", argv[1]);
+        snprintf(unavailable, sizeof(unavailable), "%s/missing/off", argv[1]);
+        assert(altr_hw_starts_begin(missing, off, now, &until) == ALTR_HW_OFF);
+        assert(access(off, F_OK) == 0 && unlink(off) == 0);
+        assert(altr_hw_starts_begin(missing, unavailable, now, &until) == ALTR_HW_OFF_LOCAL);
+        /* A failed update must leave the old counter intact, even when saving
+         * the cooldown or recording the last round. */
+        snprintf(staging, sizeof(staging), "%s/hw.starts.new", argv[1]);
+        assert(mkdir(staging, 0700) == 0);
+        put(rec, "3 0 0\n");
+        assert(altr_hw_starts_begin(rec, unavailable, now, &until) == ALTR_HW_OFF_LOCAL);
+        assert(rmdir(staging) == 0);
+        assert(altr_hw_starts_begin(rec, off, now, &until) == ALTR_HW_DEFER);
+        assert(until == now + ALTR_HW_COOLDOWN_MS);
+        put(rec, "3 1 0\n");
+        assert(mkdir(staging, 0700) == 0);
+        assert(altr_hw_starts_begin(rec, unavailable, now, &until) == ALTR_HW_OFF_LOCAL);
+        assert(rmdir(staging) == 0);
+        assert(altr_hw_starts_begin(rec, off, now, &until) == ALTR_HW_OFF);
+        assert(access(off, F_OK) == 0 && unlink(off) == 0);
+        altr_hw_starts_clear(rec);
     }
 
     /* Yield stamp: uptime ms + hold, nothing for missing, empty, zero or garbled stamps. */

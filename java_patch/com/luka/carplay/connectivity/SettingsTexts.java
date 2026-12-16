@@ -8,6 +8,7 @@ import java.util.Properties;
 
 public final class SettingsTexts {
     private static final Hashtable cache = new Hashtable();
+    private static final String[] LANGUAGES = {"en", "de", "ru", "uk", "es", "fr", "it", "nl", "pl", "pt", "cs", "tr"};
 
     private SettingsTexts() {}
 
@@ -32,9 +33,9 @@ public final class SettingsTexts {
                 return "zh_HK";
             return "zh";
         }
-        // Restrict resource names, also providing an English fallback for other MMI languages.
-        String supported = "|en|de|ru|uk|es|fr|it|nl|pl|pt|cs|tr|zh|";
-        return supported.indexOf("|" + language + "|") >= 0 ? language : "en";
+        // Compare tags without relying on the current locale; return only packaged resource names.
+        for (int i = 0; i < LANGUAGES.length; i++) if (LANGUAGES[i].equalsIgnoreCase(language)) return LANGUAGES[i];
+        return "en";
     }
 
     private static Properties table(String language) {

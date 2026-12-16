@@ -157,8 +157,8 @@ static uint64_t now_ms(void) {
  * cockpit picture freezes until the phone's next key frame (issue #44), so every
  * boot tries hardware again. */
 #define ALTR_HWDEC_OFF_MARKER    "/mnt/app/root/altscreen_render.hwdecode.off"
-/* /mnt/app is normally read-only to us; the /tmp twin always works and keeps a
- * failed hardware path off for the rest of this boot either way. */
+/* /mnt/app is normally read-only to us; the /tmp twin keeps a failed path
+ * off for this boot. If neither retry file can be saved, use hw_off_local. */
 #define ALTR_HWDEC_OFF_BOOT      "/tmp/altscreen_render.hwdecode.off"
 #define ALTR_AA_HWDEC_OFF_MARKER "/mnt/app/root/altscreen_render.aa.hwdecode.off"
 #define ALTR_AA_HWDEC_OFF_BOOT   "/tmp/altscreen_render.aa.hwdecode.off"
@@ -664,10 +664,8 @@ static int hw_starts_begin(struct source *s, uint64_t now, uint64_t *defer_until
         snprintf(g_hw_off_reason, sizeof(g_hw_off_reason), "%s",
                  access(s->hw_off_boot, F_OK) == 0 ? s->hw_off_boot : "start limit");
         fprintf(stderr,
-                "altscreen_render: %s hardware decoder never produced a picture in "
-                "%u starts; hardware decode off for this %s\n",
-                s->name, ALTR_HW_START_MAX * ALTR_HW_ROUNDS_MAX,
-                s->hw_off_local ? "process (cannot save start limit)" : "boot");
+                "altscreen_render: %s decoder start budget exhausted or unavailable; hardware decode off for this %s\n",
+                s->name, s->hw_off_local ? "process (cannot save start limit)" : "boot");
     } else if (rc == ALTR_HW_DEFER && *defer_until > now) {
         fprintf(stderr,
                 "altscreen_render: %s hardware decoder: %u starts without a picture; "

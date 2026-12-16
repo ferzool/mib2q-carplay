@@ -103,6 +103,20 @@ public final class CarPlaySettingsTest {
         s.set(CarPlaySettings.HW_DECODER, 1);
         check(!starts.exists() && !cp.exists() && !aa.exists(), "retry ON clears both phone types");
 
+        /* A renderer unable to persist its boot marker can still record the stop.
+         * A partial retry budget or an ordinary cooldown is not a permanent stop. */
+        File[] counters = {starts, new File(tmp, "altscreen_render.aa.hwdecode.off.starts")};
+        for (int i = 0; i < counters.length; i++) {
+            write(counters[i], "0 1 32000\n");
+            check(s.get(CarPlaySettings.HW_DECODER) == 1, "cooldown is not exhaustion");
+            write(counters[i], "0 2\n");
+            check(s.get(CarPlaySettings.HW_DECODER) == 1, "ignore incomplete counter");
+            write(counters[i], "0 2 0\n");
+            check(s.get(CarPlaySettings.HW_DECODER) == 0, "exhausted record without a marker");
+            s.set(CarPlaySettings.HW_DECODER, 1);
+            check(s.get(CarPlaySettings.HW_DECODER) == 1 && !counters[i].exists(), "ON resets exhaustion");
+        }
+
         /* Frame rate: 30 (no file) or 60; a hand-set value shows as the nearer one. */
         File fps = new File(root, "root/mibr-carplay111-fps");
         check(
@@ -164,6 +178,9 @@ public final class CarPlaySettingsTest {
         for (int i = 0; i < langs.length; i++) {
             Properties p = load(langs[i]);
             check(p.keySet().equals(english.keySet()), "complete " + langs[i]);
+            check(
+                    SettingsTexts.language(langs[i].toUpperCase(java.util.Locale.ENGLISH)).equals(langs[i]),
+                    "case-insensitive resource selection: " + langs[i]);
             for (Iterator it = english.keySet().iterator(); it.hasNext(); ) {
                 String key = (String) it.next();
                 check(p.getProperty(key).length() > 0, "empty " + langs[i] + ":" + key);
@@ -171,6 +188,7 @@ public final class CarPlaySettingsTest {
             }
         }
         check(SettingsTexts.get("pl_PL", "title").equals(load("pl").getProperty("title")), "MMI Polish locale");
+        check(SettingsTexts.language("De-DE").equals("de"), "mixed-case German language tag");
         String[] traditional = {"zh_TW", "zh-TW", "zh-HK", "zh-Hant", "zh_Hant_TW", "ZH-hk", "zh-TW-x-test"};
         for (int i = 0; i < traditional.length; i++)
             check(

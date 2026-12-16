@@ -166,6 +166,16 @@ static void explicit_artwork_clear(void) {
     free(image);
     image = NULL;
     reset();
+    /* A clear is a completed transfer. Ignore a late continuation but accept
+     * a fresh first-data packet reusing the same ID without another Setup. */
+    n = setup(wire, 1, 7, 0, 2);
+    n += data(wire + n, 2, 7, 0x40, jpg + 300, 300);
+    feed(wire, n);
+    expect(jpg, 0);
+    n = data(wire, 3, 7, 0xc0, newer, sizeof(newer));
+    feed(wire, n);
+    expect(newer, sizeof(newer));
+    reset();
     n = setup(wire, 1, 1, 0, 7); /* empty non-artwork is not a clear */
     feed(wire, n);
     assert(!image);
@@ -345,6 +355,15 @@ static void wireless_payloads(void) {
     assert(image && image_len == 0);
     free(image);
     image = NULL;
+    /* Wireless also reuses an ID after a clear, with the next image in two chunks. */
+    payload[1] = 0x80;
+    memcpy(payload + 2, newer, 300);
+    coverart_stream_file(&stream, payload, 302, &image, &image_len);
+    assert(!image);
+    payload[1] = 0x40;
+    memcpy(payload + 2, newer + 300, 300);
+    coverart_stream_file(&stream, payload, 302, &image, &image_len);
+    expect(newer, sizeof(newer));
     /* A payload without an opcode delivers nothing. */
     coverart_stream_file(&stream, payload, 1, &image, &image_len);
     assert(!image);
